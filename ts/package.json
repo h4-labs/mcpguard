@@ -1,0 +1,40 @@
+{
+  "name": "@h4-labs/mcp-guard",
+  "version": "0.1.0",
+  "description": "Zero-dependency runtime security middleware for MCP servers: tool schema pinning, path/SSRF/shell guards, and redacted OCSF audit logs.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/guard.test.mjs"
+  },
+  "keywords": [
+    "mcp",
+    "modelcontextprotocol",
+    "security",
+    "middleware",
+    "ocsf",
+    "ssrf",
+    "path-traversal"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/h4-labs/mcpguard.git",
+    "directory": "ts"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
