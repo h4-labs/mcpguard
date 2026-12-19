@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import dns from 'node:dns/promises';
+import fs from 'node:fs';
 import { isIP } from 'node:net';
 import path from 'node:path';
 
@@ -70,6 +72,27 @@ export class ToolPinner {
   }
 }
 
+function isWithinDir(root, target) {
+  const rel = path.relative(root, target);
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+
+function realpathOrNearestParent(targetPath) {
+  let cur = path.resolve(targetPath);
+  const pending = [];
+  for (;;) {
+    try {
+      const realCur = fs.realpathSync(cur);
+      return pending.length ? path.join(realCur, ...pending.reverse()) : realCur;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return null;
+      pending.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
 export function checkPath(rawPath, allowedRoots) {
   if (!allowedRoots.length) return;
   if (!rawPath.trim() || rawPath.includes('\0')) {
@@ -83,8 +106,21 @@ export function checkPath(rawPath, allowedRoots) {
   const absTarget = path.resolve(path.normalize(normalized));
   for (const root of allowedRoots) {
     const absRoot = path.resolve(path.normalize(root));
-    const rel = path.relative(absRoot, absTarget);
-    if (rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel))) {
+    let realRoot = null;
+    try {
+      realRoot = fs.realpathSync(absRoot);
+    } catch {
+      realRoot = null;
+    }
+    if (realRoot !== null) {
+      const realTarget = realpathOrNearestParent(absTarget);
+      if (realTarget !== null && isWithinDir(realRoot, realTarget)) {
+        return;
+      }
+      continue;
+    }
+    // Fallback for virtual roots that do not exist on disk.
+    if (isWithinDir(absRoot, absTarget)) {
       return;
     }
   }
@@ -109,22 +145,50 @@ function isNonPublicIPv4(ip) {
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
   if (a >= 224) return true;
   return false;
 }
 
 function unmapIPv4FromIPv6(host) {
-  if (!host.startsWith('::ffff:')) return '';
-  const tail = host.slice(7);
+  const lower = host.toLowerCase();
+  if (!lower.startsWith('::ffff:')) return '';
+  const tail = lower.slice(7);
   if (isIP(tail) === 4) return tail;
   const parts = tail.split(':');
-  if (parts.length === 2 && /^[0-9a-f]{1,4}$/i.test(parts[0]) && /^[0-9a-f]{1,4}$/i.test(parts[1])) {
+  if (parts.length === 2 && /^[0-9a-f]{1,4}$/.test(parts[0]) && /^[0-9a-f]{1,4}$/.test(parts[1])) {
     const hi = parseInt(parts[0], 16);
     const lo = parseInt(parts[1], 16);
     return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
   }
   return '';
+}
+
+export function checkIP(rawIp, opts = {}) {
+  const ip = rawIp.replace(/^\[|\]$/g, '').toLowerCase();
+  const ver = isIP(ip);
+  if (ver === 4) {
+    if (!(opts.allowLocalhost && ip.startsWith('127.')) && isNonPublicIPv4(ip)) {
+      throw new McpViolationError('MCP_SSRF_BLOCKED', `non-public IPv4 ${ip} blocked`);
+    }
+    return;
+  }
+  if (ver === 6) {
+    const mapped = unmapIPv4FromIPv6(ip);
+    if (
+      ip === '::' ||
+      (!opts.allowLocalhost && (ip === '::1' || mapped.startsWith('127.'))) ||
+      ip.startsWith('fe80:') ||
+      ip.startsWith('fc') ||
+      ip.startsWith('fd') ||
+      ip.startsWith('ff') ||
+      (mapped && isNonPublicIPv4(mapped))
+    ) {
+      throw new McpViolationError('MCP_SSRF_BLOCKED', `non-public IPv6 ${ip} blocked`);
+    }
+    return;
+  }
+  throw new McpViolationError('MCP_SSRF_BLOCKED', `invalid IP address "${rawIp}"`);
 }
 
 export function checkUrl(rawUrl, opts = {}) {
@@ -146,24 +210,64 @@ export function checkUrl(rawUrl, opts = {}) {
   if (BLOCKED_METADATA_HOSTS.has(host)) {
     throw new McpViolationError('MCP_SSRF_BLOCKED', `metadata host "${host}" blocked`);
   }
-  const ipVer = isIP(host);
-  if (ipVer === 4) {
-    if (!(opts.allowLocalhost && host.startsWith('127.')) && isNonPublicIPv4(host)) {
-      throw new McpViolationError('MCP_SSRF_BLOCKED', `non-public IPv4 ${host} blocked`);
-    }
-  } else if (ipVer === 6) {
-    const mapped = unmapIPv4FromIPv6(host);
-    if (
-      host === '::' ||
-      (!opts.allowLocalhost && (host === '::1' || mapped.startsWith('127.'))) ||
-      host.startsWith('fe80:') ||
-      host.startsWith('fc') ||
-      host.startsWith('fd') ||
-      (mapped && isNonPublicIPv4(mapped))
-    ) {
-      throw new McpViolationError('MCP_SSRF_BLOCKED', `non-public IPv6 ${host} blocked`);
-    }
+  if (isIP(host) !== 0) {
+    checkIP(host, opts);
   }
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_SAFE_REDIRECTS = 5;
+const SENSITIVE_REDIRECT_HEADERS = ['authorization', 'cookie', 'proxy-authorization'];
+
+export async function safeFetch(inputUrl, init = {}, opts = {}, fetchImpl = globalThis.fetch) {
+  let current = inputUrl;
+  let headers = new Headers(init.headers);
+  let method = init.method;
+  let body = init.body;
+
+  for (let hop = 0; hop <= MAX_SAFE_REDIRECTS; hop++) {
+    checkUrl(current, opts);
+    const parsed = new URL(current.trim());
+    const host = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+    if (isIP(host) === 0) {
+      const records = await dns.lookup(host, { all: true });
+      if (!records.length) {
+        throw new McpViolationError('MCP_SSRF_BLOCKED', `host "${host}" resolved to no addresses`);
+      }
+      for (const rec of records) {
+        checkIP(rec.address, opts);
+      }
+    }
+
+    const resp = await fetchImpl(parsed.href, {
+      ...init,
+      method,
+      body,
+      headers,
+      redirect: 'manual',
+    });
+    const loc = resp.headers.get('location');
+    if (!REDIRECT_STATUSES.has(resp.status) || !loc) {
+      return resp;
+    }
+    await resp.body?.cancel?.().catch(() => {});
+    if (hop === MAX_SAFE_REDIRECTS) {
+      throw new McpViolationError('MCP_SSRF_BLOCKED', `exceeded maximum redirects (${MAX_SAFE_REDIRECTS})`);
+    }
+    const nextUrl = new URL(loc, parsed.href);
+    checkUrl(nextUrl.href, opts);
+    if (nextUrl.origin !== parsed.origin) {
+      const nextHeaders = new Headers(headers);
+      for (const h of SENSITIVE_REDIRECT_HEADERS) nextHeaders.delete(h);
+      headers = nextHeaders;
+    }
+    if (resp.status === 303 && method && method.toUpperCase() !== 'GET' && method.toUpperCase() !== 'HEAD') {
+      method = 'GET';
+      body = undefined;
+    }
+    current = nextUrl.href;
+  }
+  throw new McpViolationError('MCP_SSRF_BLOCKED', 'redirect loop');
 }
 
 export function checkShellArg(val) {

@@ -7,8 +7,41 @@ import (
 	"strings"
 )
 
+func isWithinDir(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// evalSymlinksOrNearestParent resolves symlinks for target or, when trailing
+// path segments do not yet exist (e.g. file creation/save targets), resolves
+// the nearest existing ancestor and re-attaches the remaining segments.
+func evalSymlinksOrNearestParent(target string) (string, error) {
+	cur := filepath.Clean(target)
+	var pending []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(pending) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, pending[i])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", err
+		}
+		pending = append(pending, filepath.Base(cur))
+		cur = parent
+	}
+}
+
 // CheckPath ensures rawPath contains no NUL bytes, encoded traversal sequences,
-// or relative/symlink-like escapes outside allowedRoots.
+// or relative/symlink escapes outside allowedRoots. When an allowed root exists
+// on disk, both the root and target (or its nearest existing ancestor for
+// non-existent write targets) are resolved canonically before checking containment.
 func CheckPath(rawPath string, allowedRoots []string) error {
 	if len(allowedRoots) == 0 {
 		return nil
@@ -39,11 +72,18 @@ func CheckPath(rawPath string, allowedRoots []string) error {
 		if err != nil {
 			continue
 		}
-		rel, err := filepath.Rel(absRoot, absTarget)
-		if err != nil {
+		if realRoot, err := filepath.EvalSymlinks(absRoot); err == nil {
+			realTarget, err := evalSymlinksOrNearestParent(absTarget)
+			if err != nil {
+				continue
+			}
+			if isWithinDir(realRoot, realTarget) {
+				return nil
+			}
 			continue
 		}
-		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+		// Fallback for virtual roots that do not exist on disk.
+		if isWithinDir(absRoot, absTarget) {
 			return nil
 		}
 	}

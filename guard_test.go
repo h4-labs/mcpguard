@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,6 +80,40 @@ func TestCheckPath(t *testing.T) {
 	}
 }
 
+func TestCheckPathBlocksSymlinkEscapes(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// File symlink escape (read bypass)
+	linkFile := filepath.Join(root, "leak.pdf")
+	if err := os.Symlink(secret, linkFile); err != nil {
+		t.Fatal(err)
+	}
+	var v *Violation
+	if err := CheckPath(linkFile, []string{root}); !errors.As(err, &v) || v.Code != CodePathTraversal {
+		t.Fatalf("expected CodePathTraversal for symlink file escape, got %v", err)
+	}
+
+	// Symlinked directory escape with non-existent trailing target (write bypass)
+	linkDir := filepath.Join(root, "out")
+	if err := os.Symlink(outside, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	escapeWrite := filepath.Join(linkDir, "nested", "new.pdf")
+	if err := CheckPath(escapeWrite, []string{root}); !errors.As(err, &v) || v.Code != CodePathTraversal {
+		t.Fatalf("expected CodePathTraversal for symlinked dir write escape, got %v", err)
+	}
+
+	// Valid non-existent file inside real root should still be allowed
+	if err := CheckPath(filepath.Join(root, "sub", "new.pdf"), []string{root}); err != nil {
+		t.Fatalf("expected non-existent child inside root to pass, got %v", err)
+	}
+}
+
 func TestCheckURL(t *testing.T) {
 	if err := CheckURL("https://api.example.com/v1/items", SSRFOptions{}); err != nil {
 		t.Fatalf("expected public HTTPS URL to pass, got %v", err)
@@ -98,6 +135,68 @@ func TestCheckURL(t *testing.T) {
 		if err := CheckURL(raw, SSRFOptions{}); !errors.As(err, &v) || v.Code != CodeSSRF {
 			t.Fatalf("expected CodeSSRF for %q, got %v", raw, err)
 		}
+	}
+
+	if err := CheckIP(netip.MustParseAddr("93.184.216.34"), SSRFOptions{}); err != nil {
+		t.Fatalf("expected public IP to pass, got %v", err)
+	}
+}
+
+func TestSafeHTTPClientBlocksLoopbackAndRedirects(t *testing.T) {
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("internal-secret"))
+	}))
+	defer internal.Close()
+
+	// Loopback blocked by default
+	strictClient := SafeHTTPClient(SSRFOptions{AllowHTTP: true, AllowLocalhost: false})
+	_, err := strictClient.Get(internal.URL)
+	var v *Violation
+	if !errors.As(err, &v) || v.Code != CodeSSRF {
+		t.Fatalf("expected CodeSSRF dialing loopback, got %v", err)
+	}
+
+	// Cross-origin redirect strips Authorization, Cookie, and Proxy-Authorization
+	var gotAuth, gotCookie, gotProxyAuth string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotCookie = r.Header.Get("Cookie")
+		gotProxyAuth = r.Header.Get("Proxy-Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	localClient := SafeHTTPClient(SSRFOptions{AllowHTTP: true, AllowLocalhost: true})
+	req, _ := http.NewRequest(http.MethodGet, redirector.URL, nil)
+	req.Header.Set("Authorization", "Bearer top-secret")
+	req.Header.Set("Cookie", "sid=abc")
+	req.Header.Set("Proxy-Authorization", "Basic xyz")
+
+	resp, err := localClient.Do(req)
+	if err != nil {
+		t.Fatalf("expected redirect to allowed local target to succeed, got %v", err)
+	}
+	resp.Body.Close()
+	if gotAuth != "" || gotCookie != "" || gotProxyAuth != "" {
+		t.Fatalf("expected sensitive headers stripped cross-origin, got auth=%q cookie=%q proxy=%q", gotAuth, gotCookie, gotProxyAuth)
+	}
+}
+
+func TestSafeHTTPClientBlocksRedirectToLoopback(t *testing.T) {
+	// Verify CheckRedirect rejects a redirect hop to 127.0.0.1 when AllowLocalhost is false.
+	client := SafeHTTPClient(SSRFOptions{AllowHTTP: true, AllowLocalhost: false})
+	targetReq, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:9999/secret", nil)
+	prevReq, _ := http.NewRequest(http.MethodGet, "https://example.com/start", nil)
+	err := client.CheckRedirect(targetReq, []*http.Request{prevReq})
+	var v *Violation
+	if !errors.As(err, &v) || v.Code != CodeSSRF {
+		t.Fatalf("expected CodeSSRF on redirect to loopback, got %v", err)
 	}
 }
 

@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
   createMcpGuard,
   checkPath,
+  checkIP,
   checkUrl,
+  safeFetch,
   McpViolationError,
 } from '../dist/index.js';
 
@@ -39,8 +42,26 @@ test('checkPath enforces allowedRoots and blocks traversal', () => {
   );
 });
 
-test('checkUrl blocks metadata, loopback, and IPv4-mapped IPv6', () => {
+test('checkPath resolves symlinks/junctions and blocks escapes outside real roots', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpguard-root-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpguard-out-'));
+  const linkDir = path.join(root, 'escape-dir');
+  try {
+    fs.symlinkSync(outside, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.throws(
+      () => checkPath(path.join(linkDir, 'nested', 'new.pdf'), [root]),
+      (err) => err instanceof McpViolationError && err.code === 'MCP_PATH_TRAVERSAL'
+    );
+    assert.doesNotThrow(() => checkPath(path.join(root, 'safe', 'new.pdf'), [root]));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('checkUrl and checkIP block metadata, loopback, and IPv4-mapped IPv6', () => {
   assert.doesNotThrow(() => checkUrl('https://api.example.com/v1'));
+  assert.doesNotThrow(() => checkIP('93.184.216.34'));
   for (const bad of [
     'http://api.example.com/v1',
     'https://169.254.169.254/latest/meta-data/',
@@ -53,6 +74,38 @@ test('checkUrl blocks metadata, loopback, and IPv4-mapped IPv6', () => {
       (err) => err instanceof McpViolationError && err.code === 'MCP_SSRF_BLOCKED'
     );
   }
+});
+
+test('safeFetch blocks redirects to loopback and strips sensitive headers cross-origin', async () => {
+  const mockLoopbackRedirect = async () => new Response(null, {
+    status: 302,
+    headers: { location: 'http://127.0.0.1:9999/secret' },
+  });
+  await assert.rejects(
+    () => safeFetch('https://93.184.216.34/start', {}, { allowHttp: true, allowLocalhost: false }, mockLoopbackRedirect),
+    (err) => err instanceof McpViolationError && err.code === 'MCP_SSRF_BLOCKED'
+  );
+
+  const seen = [];
+  const mockCrossOrigin = async (url, init) => {
+    const h = new Headers(init.headers);
+    seen.push({ url, auth: h.get('authorization'), cookie: h.get('cookie'), proxy: h.get('proxy-authorization') });
+    if (seen.length === 1) {
+      return new Response(null, { status: 302, headers: { location: 'https://93.184.216.35/dest' } });
+    }
+    return new Response('ok', { status: 200 });
+  };
+  const resp = await safeFetch(
+    'https://93.184.216.34/start',
+    { headers: { authorization: 'Bearer s3cr3t', cookie: 'a=b', 'proxy-authorization': 'Basic x' } },
+    {},
+    mockCrossOrigin
+  );
+  assert.equal(resp.status, 200);
+  assert.equal(seen[0].auth, 'Bearer s3cr3t');
+  assert.equal(seen[1].auth, null);
+  assert.equal(seen[1].cookie, null);
+  assert.equal(seen[1].proxy, null);
 });
 
 test('createMcpGuard blocks shell injection and redacts OCSF audit logs', () => {

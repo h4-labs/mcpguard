@@ -37,7 +37,14 @@ export declare class ToolPinner {
   pinAll(tools: ToolDef[]): void;
 }
 export declare function checkPath(rawPath: string, allowedRoots: string[]): void;
+export declare function checkIP(rawIp: string, opts?: SSRFOptions): void;
 export declare function checkUrl(rawUrl: string, opts?: SSRFOptions): void;
+export declare function safeFetch(
+  inputUrl: string,
+  init?: RequestInit,
+  opts?: SSRFOptions,
+  fetchImpl?: typeof fetch
+): Promise<Response>;
 export declare function checkShellArg(val: string): void;
 export declare function redactString(s: string): string;
 export declare function redactRecord(obj: Record<string, unknown> | undefined): Record<string, unknown> | undefined;
