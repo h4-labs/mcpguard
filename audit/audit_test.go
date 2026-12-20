@@ -1,0 +1,132 @@
+package audit
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestScanPaths_VulnFixtures(t *testing.T) {
+	report, err := ScanPaths([]string{filepath.Join("testdata", "vuln")})
+	if err != nil {
+		t.Fatalf("ScanPaths: %v", err)
+	}
+	if report.ScannedFiles != 2 {
+		t.Fatalf("ScannedFiles = %d, want 2", report.ScannedFiles)
+	}
+
+	gotRules := map[string]bool{}
+	for _, f := range report.Findings {
+		gotRules[f.RuleID] = true
+		if strings.Contains(f.Evidence, "sk-mcpguard-synthetic-dummy") {
+			t.Fatalf("secret leaked in finding evidence: %+v", f)
+		}
+	}
+
+	for _, want := range []string{"MCPG-001", "MCPG-002", "MCPG-003", "MCPG-004", "MCPG-005", "MCPG-006"} {
+		if !gotRules[want] {
+			t.Errorf("expected rule %s to fire on testdata/vuln; got %v", want, report.Findings)
+		}
+	}
+
+	var sarifBuf bytes.Buffer
+	if err := WriteSARIF(&sarifBuf, report); err != nil {
+		t.Fatalf("WriteSARIF: %v", err)
+	}
+	if strings.Contains(sarifBuf.String(), "sk-mcpguard-synthetic-dummy") {
+		t.Fatal("secret leaked in SARIF output")
+	}
+
+	var parsed struct {
+		Schema  string `json:"$schema"`
+		Version string `json:"version"`
+		Runs    []struct {
+			Tool struct {
+				Driver struct {
+					Name  string `json:"name"`
+					Rules []struct {
+						ID string `json:"id"`
+					} `json:"rules"`
+				} `json:"driver"`
+			} `json:"tool"`
+			Results []struct {
+				RuleID string `json:"ruleId"`
+				Level  string `json:"level"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(sarifBuf.Bytes(), &parsed); err != nil {
+		t.Fatalf("invalid SARIF JSON: %v", err)
+	}
+	if parsed.Version != "2.1.0" || len(parsed.Runs) != 1 {
+		t.Fatalf("unexpected SARIF envelope: version=%q runs=%d", parsed.Version, len(parsed.Runs))
+	}
+	if parsed.Runs[0].Tool.Driver.Name != "mcpguard" || len(parsed.Runs[0].Tool.Driver.Rules) != 6 {
+		t.Fatalf("unexpected SARIF driver metadata: %+v", parsed.Runs[0].Tool.Driver)
+	}
+	if len(parsed.Runs[0].Results) != len(report.Findings) {
+		t.Fatalf("SARIF results = %d, want %d", len(parsed.Runs[0].Results), len(report.Findings))
+	}
+}
+
+func TestScanPaths_CleanFixtures(t *testing.T) {
+	report, err := ScanPaths([]string{filepath.Join("testdata", "clean")})
+	if err != nil {
+		t.Fatalf("ScanPaths: %v", err)
+	}
+	if report.ScannedFiles != 2 {
+		t.Fatalf("ScannedFiles = %d, want 2", report.ScannedFiles)
+	}
+	if len(report.Findings) != 0 {
+		t.Fatalf("expected 0 findings on clean fixtures, got %+v", report.Findings)
+	}
+}
+
+func TestScanPaths_AdditionalPatternsAndRedaction(t *testing.T) {
+	dir := t.TempDir()
+	fakeGH := "ghp_" + strings.Repeat("a", 32)
+	fakeAWS := "AKIA" + "0123456789ABCDEF"
+	cfg := `{
+  "servers": {
+    "py-tool": {
+      "command": "uvx",
+      "args": ["mcp-server-demo"],
+      "env": { "GH_TOKEN": "` + fakeGH + `" },
+      "headers": { "Authorization": "` + fakeAWS + `" }
+    }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(dir, "mcp.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src := `export function check(dir: string, resolved: string, realResolved: string) {
+  return isAncestorDir(dir, resolved) || isAncestorDir(dir, realResolved);
+}
+export function run() {
+  return spawn("echo", ["hi"], { shell: true });
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "guard.ts"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := ScanPaths([]string{dir})
+	if err != nil {
+		t.Fatalf("ScanPaths: %v", err)
+	}
+	rawJSON, _ := json.Marshal(report)
+	if strings.Contains(string(rawJSON), fakeGH) || strings.Contains(string(rawJSON), fakeAWS) {
+		t.Fatal("credential value leaked in JSON report")
+	}
+
+	seen := map[string]int{}
+	for _, f := range report.Findings {
+		seen[f.RuleID]++
+	}
+	if seen["MCPG-001"] != 1 || seen["MCPG-003"] != 2 || seen["MCPG-004"] != 2 {
+		t.Fatalf("unexpected rule counts %v: %+v", seen, report.Findings)
+	}
+}

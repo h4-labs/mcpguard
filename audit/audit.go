@@ -1,0 +1,569 @@
+// Package audit provides offline static security checks for MCP client/server
+// configurations and source code with zero external dependencies.
+package audit
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// Version is the mcpguard release version reported by audit outputs and the CLI.
+const Version = "0.3.0"
+
+// Finding describes a single static security issue discovered by ScanPaths.
+type Finding struct {
+	RuleID      string `json:"rule_id"`
+	Severity    string `json:"severity"`
+	CWE         string `json:"cwe"`
+	File        string `json:"file"`
+	Line        int    `json:"line"`
+	Message     string `json:"message"`
+	Evidence    string `json:"evidence"`
+	Remediation string `json:"remediation"`
+}
+
+// RuleMetadata describes a built-in mcpguard audit rule for SARIF and docs.
+type RuleMetadata struct {
+	ID          string
+	Name        string
+	Severity    string
+	CWE         string
+	Description string
+	Remediation string
+}
+
+// Report holds the results of an audit run.
+type Report struct {
+	Version      string    `json:"version"`
+	Targets      []string  `json:"targets"`
+	ScannedFiles int       `json:"scanned_files"`
+	Findings     []Finding `json:"findings"`
+}
+
+// Rules returns all built-in audit rule definitions in deterministic order.
+func Rules() []RuleMetadata {
+	return []RuleMetadata{
+		{
+			ID:          "MCPG-001",
+			Name:        "PathContainmentFlaw",
+			Severity:    "high",
+			CWE:         "CWE-59",
+			Description: "Path containment check uses raw startsWith(baseDir) without a trailing separator or short-circuits realpath resolution with logical OR.",
+			Remediation: "Resolve both root and target via fs.realpathSync/filepath.EvalSymlinks and check path.relative(realRoot, realTarget) (or require trailing separator).",
+		},
+		{
+			ID:          "MCPG-002",
+			Name:        "UncheckedOutboundFetch",
+			Severity:    "high",
+			CWE:         "CWE-918",
+			Description: "Outbound HTTP fetch omits redirect: \"manual\"/\"error\" or relies on a literal-only private-host check without DNS resolution/pinning.",
+			Remediation: "Use redirect: \"manual\" with per-hop URL/IP validation or a pinned DNS dispatcher (e.g., undici Agent or mcpguard.SafeHTTPClient).",
+		},
+		{
+			ID:          "MCPG-003",
+			Name:        "UnsafeExecutionOrUnpinnedPackage",
+			Severity:    "high",
+			CWE:         "CWE-78",
+			Description: "Shell execution (shell: true / --no-sandbox) or unpinned npx/uvx MCP server package execution without an explicit version pin.",
+			Remediation: "Avoid shell: true and --no-sandbox; pin MCP server packages to an exact immutable version (e.g., pkg@1.2.3 or pkg==1.2.3).",
+		},
+		{
+			ID:          "MCPG-004",
+			Name:        "HardcodedCredentialInMCPConfig",
+			Severity:    "high",
+			CWE:         "CWE-798",
+			Description: "MCP configuration embeds a hardcoded API token or credential directly inside env or headers.",
+			Remediation: "Move secrets out of committed JSON configs into environment variables or a secret store and rotate exposed credentials.",
+		},
+		{
+			ID:          "MCPG-005",
+			Name:        "WildcardNetworkBind",
+			Severity:    "medium",
+			CWE:         "CWE-668",
+			Description: "HTTP server binds all network interfaces (0.0.0.0, ::, or listen(port) without host), exposing local MCP endpoints to the LAN.",
+			Remediation: "Bind explicitly to 127.0.0.1 or ::1 unless remote access is authenticated and intended.",
+		},
+		{
+			ID:          "MCPG-006",
+			Name:        "UnfilteredFrontMatterMerge",
+			Severity:    "high",
+			CWE:         "CWE-94",
+			Description: "Parsed YAML front-matter is merged directly into runtime config via Object.assign or object spread without an allowlist.",
+			Remediation: "Copy only an explicit allowlist of presentation-safe keys from untrusted front-matter.",
+		},
+	}
+}
+
+var (
+	skipDirs = map[string]bool{
+		".git":         true,
+		"node_modules": true,
+		"vendor":       true,
+		"dist":         true,
+		"build":        true,
+		"target":       true,
+		"__pycache__":  true,
+		".venv":        true,
+	}
+
+	sourceExts = map[string]bool{
+		".ts":  true,
+		".tsx": true,
+		".js":  true,
+		".mjs": true,
+		".cjs": true,
+		".go":  true,
+		".py":  true,
+	}
+
+	jsTSExts = map[string]bool{
+		".ts":  true,
+		".tsx": true,
+		".js":  true,
+		".mjs": true,
+		".cjs": true,
+	}
+
+	maxFileSize = int64(2 << 20) // 2 MiB
+
+	// MCPG-001 patterns
+	reStartsWithBase = regexp.MustCompile(`\.startsWith\(\s*(?:baseDir|rootDir|allowedDir|inputDir|realRoot)\s*\)`)
+	reOrShortCircuit = regexp.MustCompile(`isAncestorDir\([^)]*\)\s*\|\|`)
+
+	// MCPG-002 patterns
+	reFetchCall        = regexp.MustCompile(`\bfetch\s*\(`)
+	reSafeRedirect     = regexp.MustCompile(`redirect\s*:\s*["'\x60](?:manual|error)["'\x60]`)
+	reLiteralHostCheck = regexp.MustCompile(`func(?:tion)?\s+isPrivateOrLoopbackHost\b`)
+	reDNSPinRef        = regexp.MustCompile(`(?:dns\.lookup|node:dns|undici|lookup\s*\(|SafeHTTPClient|safeFetch)`)
+
+	// MCPG-003 patterns
+	reShellTrue  = regexp.MustCompile(`shell\s*:\s*true\b`)
+	reNoSandbox  = regexp.MustCompile(`--no-sandbox`)
+	reNpxVersion = regexp.MustCompile(`^(@[^/]+/[^@]+|[^@]+)@.+`)
+	reUvxVersion = regexp.MustCompile(`^[^=<>!~]+[=<>!~]{1,2}.+`)
+
+	// MCPG-004 credential patterns
+	credentialPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),
+		regexp.MustCompile(`ghp_[A-Za-z0-9]{20,}`),
+		regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`),
+		regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`),
+		regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
+		regexp.MustCompile(`AIza[0-9A-Za-z_-]{35}`),
+		regexp.MustCompile(`(?i)Bearer\s+eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`),
+	}
+
+	// MCPG-005 patterns
+	reWildcardBind = regexp.MustCompile(`["'\x60](?:0\.0\.0\.0|::)["'\x60]`)
+	reListenNoHost = regexp.MustCompile(`\.listen\(\s*(?:this\.)?(?:port|PORT|\d{2,5})\s*(?:,\s*(?:\(|function|[A-Za-z_]))?`)
+
+	// MCPG-006 patterns
+	reObjectAssignFM = regexp.MustCompile(`Object\.assign\([^)]*(?:frontMatter|frontmatter|front_matter)`)
+	reSpreadFM       = regexp.MustCompile(`\{\s*\.\.\.\s*(?:config|opts|options)\s*,\s*\.\.\.\s*(?:frontMatter|frontmatter|front_matter)`)
+)
+
+// ScanPaths scans files and directories recursively and returns a deterministic Report.
+func ScanPaths(paths []string) (Report, error) {
+	report := Report{
+		Version:  Version,
+		Targets:  append([]string(nil), paths...),
+		Findings: []Finding{},
+	}
+
+	seen := map[string]bool{}
+	for _, root := range paths {
+		info, err := os.Stat(root)
+		if err != nil {
+			return report, fmt.Errorf("stat %s: %w", root, err)
+		}
+		if !info.IsDir() {
+			clean := filepath.Clean(root)
+			if !seen[clean] {
+				seen[clean] = true
+				if err := scanFile(clean, &report); err != nil {
+					return report, err
+				}
+			}
+			continue
+		}
+		err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				if skipDirs[d.Name()] {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			clean := filepath.Clean(p)
+			if seen[clean] {
+				return nil
+			}
+			seen[clean] = true
+			return scanFile(clean, &report)
+		})
+		if err != nil {
+			return report, err
+		}
+	}
+
+	sort.Slice(report.Findings, func(i, j int) bool {
+		a, b := report.Findings[i], report.Findings[j]
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		if a.Line != b.Line {
+			return a.Line < b.Line
+		}
+		return a.RuleID < b.RuleID
+	})
+
+	return report, nil
+}
+
+func scanFile(path string, report *Report) error {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext != ".json" && !sourceExts[ext] {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxFileSize {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	// Skip binary files containing NUL bytes.
+	for _, b := range data {
+		if b == 0 {
+			return nil
+		}
+	}
+
+	report.ScannedFiles++
+	normPath := filepath.ToSlash(path)
+
+	if ext == ".json" {
+		scanMCPConfig(normPath, data, report)
+		return nil
+	}
+	scanSource(normPath, ext, string(data), report)
+	return nil
+}
+
+func scanSource(path, ext, content string, report *Report) {
+	lines := strings.Split(content, "\n")
+	hasDNSPinning := reDNSPinRef.MatchString(content)
+
+	for i, rawLine := range lines {
+		lineNum := i + 1
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" || isCommentLine(trimmed, ext) {
+			continue
+		}
+
+		// MCPG-001: raw startsWith(baseDir) or || short-circuit around realpath
+		if reStartsWithBase.MatchString(rawLine) && !strings.Contains(rawLine, "path.sep") && !strings.Contains(rawLine, "filepath.Separator") {
+			report.Findings = append(report.Findings, Finding{
+				RuleID:      "MCPG-001",
+				Severity:    "high",
+				CWE:         "CWE-59",
+				File:        path,
+				Line:        lineNum,
+				Message:     "Prefix check startsWith(baseDir) lacks a trailing path separator and allows sibling-directory traversal",
+				Evidence:    truncateEvidence(trimmed),
+				Remediation: "Canonicalize both root and candidate with realpathSync/EvalSymlinks and validate with path.relative() or a trailing path separator.",
+			})
+		} else if reOrShortCircuit.MatchString(rawLine) {
+			report.Findings = append(report.Findings, Finding{
+				RuleID:      "MCPG-001",
+				Severity:    "high",
+				CWE:         "CWE-59",
+				File:        path,
+				Line:        lineNum,
+				Message:     "Logical OR short-circuits canonical symlink check when checking allowed directory ancestry",
+				Evidence:    truncateEvidence(trimmed),
+				Remediation: "Require realpath-resolved target to reside strictly inside realpath-resolved root before allowing access.",
+			})
+		}
+
+		// MCPG-002: outbound fetch without redirect: manual/error, or literal-only host filter
+		if jsTSExts[ext] {
+			if reFetchCall.MatchString(rawLine) && !hasSafeRedirectNearby(lines, i, 8) && !strings.Contains(rawLine, "safeFetch") && !strings.Contains(rawLine, "fetchValidated") {
+				report.Findings = append(report.Findings, Finding{
+					RuleID:      "MCPG-002",
+					Severity:    "high",
+					CWE:         "CWE-918",
+					File:        path,
+					Line:        lineNum,
+					Message:     "Outbound fetch() omits explicit redirect: \"manual\" or \"error\" handling",
+					Evidence:    truncateEvidence(trimmed),
+					Remediation: "Set redirect: \"manual\" and re-validate every redirect hop against private/loopback/metadata IP ranges, or use safeFetch.",
+				})
+			}
+			if reLiteralHostCheck.MatchString(rawLine) && !hasDNSPinning {
+				report.Findings = append(report.Findings, Finding{
+					RuleID:      "MCPG-002",
+					Severity:    "high",
+					CWE:         "CWE-918",
+					File:        path,
+					Line:        lineNum,
+					Message:     "isPrivateOrLoopbackHost appears to check literals only with no DNS resolution or pinned dispatcher in this file",
+					Evidence:    truncateEvidence(trimmed),
+					Remediation: "Resolve DNS inside an undici Agent connect.lookup handler and reject any private, loopback, link-local, or special-use IP.",
+				})
+			}
+		}
+
+		// MCPG-003: shell: true or --no-sandbox
+		if reShellTrue.MatchString(rawLine) || reNoSandbox.MatchString(rawLine) {
+			report.Findings = append(report.Findings, Finding{
+				RuleID:      "MCPG-003",
+				Severity:    "high",
+				CWE:         "CWE-78",
+				File:        path,
+				Line:        lineNum,
+				Message:     "Unsafe subprocess execution option (shell: true or --no-sandbox) detected",
+				Evidence:    truncateEvidence(trimmed),
+				Remediation: "Invoke executables directly with argument arrays (shell: false) and keep browser/OS sandboxing enabled.",
+			})
+		}
+
+		// MCPG-005: wildcard bind or listen(port) without explicit loopback host
+		if reWildcardBind.MatchString(rawLine) && (strings.Contains(rawLine, "listen") || strings.Contains(rawLine, "host") || strings.Contains(rawLine, "Host") || strings.Contains(rawLine, "Addr")) {
+			report.Findings = append(report.Findings, Finding{
+				RuleID:      "MCPG-005",
+				Severity:    "medium",
+				CWE:         "CWE-668",
+				File:        path,
+				Line:        lineNum,
+				Message:     "Server binds to wildcard address (0.0.0.0 or ::) rather than loopback",
+				Evidence:    truncateEvidence(trimmed),
+				Remediation: "Bind explicitly to 127.0.0.1 or ::1 unless remote network access is authenticated and required.",
+			})
+		} else if jsTSExts[ext] && reListenNoHost.MatchString(rawLine) && !strings.Contains(rawLine, "127.0.0.1") && !strings.Contains(rawLine, "localhost") && !strings.Contains(rawLine, "::1") {
+			report.Findings = append(report.Findings, Finding{
+				RuleID:      "MCPG-005",
+				Severity:    "medium",
+				CWE:         "CWE-668",
+				File:        path,
+				Line:        lineNum,
+				Message:     "HTTP server listen() omits an explicit loopback host and may bind all interfaces",
+				Evidence:    truncateEvidence(trimmed),
+				Remediation: "Pass '127.0.0.1' explicitly (e.g., server.listen(port, '127.0.0.1')).",
+			})
+		}
+
+		// MCPG-006: unfiltered YAML front-matter merge into runtime config
+		if jsTSExts[ext] && (reObjectAssignFM.MatchString(rawLine) || reSpreadFM.MatchString(rawLine)) {
+			report.Findings = append(report.Findings, Finding{
+				RuleID:      "MCPG-006",
+				Severity:    "high",
+				CWE:         "CWE-94",
+				File:        path,
+				Line:        lineNum,
+				Message:     "Untrusted front-matter object merged directly into runtime configuration without an allowlist",
+				Evidence:    truncateEvidence(trimmed),
+				Remediation: "Allowlist only presentation-safe keys from front-matter before merging into runtime configuration.",
+			})
+		}
+	}
+}
+
+func scanMCPConfig(path string, data []byte, report *Report) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return
+	}
+	var serversRaw json.RawMessage
+	if v, ok := raw["mcpServers"]; ok {
+		serversRaw = v
+	} else if v, ok := raw["servers"]; ok {
+		serversRaw = v
+	} else {
+		return
+	}
+
+	var servers map[string]struct {
+		Command string            `json:"command"`
+		Args    []string          `json:"args"`
+		Env     map[string]string `json:"env"`
+		Headers map[string]string `json:"headers"`
+	}
+	if err := json.Unmarshal(serversRaw, &servers); err != nil {
+		return
+	}
+
+	lines := splitLines(string(data))
+	serverNames := make([]string, 0, len(servers))
+	for name := range servers {
+		serverNames = append(serverNames, name)
+	}
+	sort.Strings(serverNames)
+
+	for _, name := range serverNames {
+		srv := servers[name]
+		// MCPG-003: unpinned npx / uvx package execution
+		cmd := strings.ToLower(filepath.Base(srv.Command))
+		if cmd == "npx" || cmd == "npx.cmd" {
+			if pkg := firstPackageArg(srv.Args); pkg != "" && !reNpxVersion.MatchString(pkg) {
+				line := findLineContaining(lines, pkg)
+				report.Findings = append(report.Findings, Finding{
+					RuleID:      "MCPG-003",
+					Severity:    "high",
+					CWE:         "CWE-78",
+					File:        path,
+					Line:        line,
+					Message:     fmt.Sprintf("MCP server %q runs unpinned npx package %q", name, pkg),
+					Evidence:    fmt.Sprintf("command=%s pkg=%s", srv.Command, pkg),
+					Remediation: fmt.Sprintf("Pin %q to an exact version (e.g., %s@<version>) to prevent silent upstream code changes.", pkg, pkg),
+				})
+			}
+		} else if cmd == "uvx" || cmd == "uvx.exe" {
+			if pkg := firstPackageArg(srv.Args); pkg != "" && !reUvxVersion.MatchString(pkg) {
+				line := findLineContaining(lines, pkg)
+				report.Findings = append(report.Findings, Finding{
+					RuleID:      "MCPG-003",
+					Severity:    "high",
+					CWE:         "CWE-78",
+					File:        path,
+					Line:        line,
+					Message:     fmt.Sprintf("MCP server %q runs unpinned uvx package %q", name, pkg),
+					Evidence:    fmt.Sprintf("command=%s pkg=%s", srv.Command, pkg),
+					Remediation: fmt.Sprintf("Pin %q to an exact version (e.g., %s==<version>).", pkg, pkg),
+				})
+			}
+		}
+
+		// MCPG-004: hardcoded credentials in env or headers (always redacted)
+		checkSecretMap(path, lines, name, "env", srv.Env, report)
+		checkSecretMap(path, lines, name, "headers", srv.Headers, report)
+	}
+}
+
+func checkSecretMap(path string, lines []string, serverName, section string, m map[string]string, report *Report) {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, k := range keys {
+		val := m[k]
+		if strings.HasPrefix(val, "${") || strings.HasPrefix(val, "$") {
+			continue
+		}
+		if containsCredential(val) {
+			line := findLineContaining(lines, `"`+k+`"`)
+			report.Findings = append(report.Findings, Finding{
+				RuleID:      "MCPG-004",
+				Severity:    "high",
+				CWE:         "CWE-798",
+				File:        path,
+				Line:        line,
+				Message:     fmt.Sprintf("MCP server %q embeds a hardcoded credential in %s.%s", serverName, section, k),
+				Evidence:    fmt.Sprintf("%s.%s=[REDACTED]", section, k),
+				Remediation: "Reference an environment variable instead of hardcoding credentials in MCP JSON config, and rotate the exposed key.",
+			})
+		}
+	}
+}
+
+func containsCredential(val string) bool {
+	for _, re := range credentialPatterns {
+		if re.MatchString(val) {
+			return true
+		}
+	}
+	return false
+}
+
+func firstPackageArg(args []string) string {
+	skipNext := false
+	for _, arg := range args {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		if arg == "--package" || arg == "-p" || arg == "--from" {
+			skipNext = true
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		return arg
+	}
+	return ""
+}
+
+func hasSafeRedirectNearby(lines []string, idx, window int) bool {
+	end := idx + window
+	if end >= len(lines) {
+		end = len(lines) - 1
+	}
+	for j := idx; j <= end; j++ {
+		if reSafeRedirect.MatchString(lines[j]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isCommentLine(trimmed, ext string) bool {
+	if ext == ".py" {
+		return strings.HasPrefix(trimmed, "#")
+	}
+	return strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*")
+}
+
+func splitLines(s string) []string {
+	var out []string
+	sc := bufio.NewScanner(strings.NewReader(s))
+	for sc.Scan() {
+		out = append(out, sc.Text())
+	}
+	return out
+}
+
+func findLineContaining(lines []string, needle string) int {
+	for i, l := range lines {
+		if strings.Contains(l, needle) {
+			return i + 1
+		}
+	}
+	return 1
+}
+
+func truncateEvidence(s string) string {
+	for _, re := range credentialPatterns {
+		s = re.ReplaceAllString(s, "[REDACTED]")
+	}
+	if len(s) > 120 {
+		return s[:117] + "..."
+	}
+	return s
+}
+
+// SeverityRank maps severity names to sortable integers (higher = more severe).
+func SeverityRank(sev string) int {
+	switch strings.ToLower(sev) {
+	case "high":
+		return 3
+	case "medium":
+		return 2
+	case "low":
+		return 1
+	default:
+		return 0
+	}
+}

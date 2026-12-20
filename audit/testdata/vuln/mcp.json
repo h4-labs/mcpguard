@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "demo-files": {
+      "command": "npx",
+      "args": ["-y", "@example/mcp-files"],
+      "env": {
+        "API_KEY": "sk-mcpguard-synthetic-dummy-0000000000000000"
+      }
+    }
+  }
+}
