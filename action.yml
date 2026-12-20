@@ -1,0 +1,47 @@
+name: mcpguard audit
+description: Static security audit for MCP configurations and servers (SARIF 2.1.0, JSON, or text)
+
+inputs:
+  path:
+    description: Target path(s) to scan
+    required: false
+    default: "."
+  format:
+    description: Output format (text, json, sarif)
+    required: false
+    default: "sarif"
+  output:
+    description: File path to write report to
+    required: false
+    default: "mcpguard.sarif"
+  fail-on:
+    description: Fail when findings reach severity (high, medium, low, none)
+    required: false
+    default: "high"
+
+outputs:
+  sarif-file:
+    description: Path to generated report file
+    value: ${{ inputs.output }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      with:
+        go-version: "1.23"
+
+    - name: Build mcpguard CLI
+      shell: bash
+      run: |
+        go -C "${{ github.action_path }}" build -o "${RUNNER_TEMP}/mcpguard" ./cmd/mcpguard
+
+    - name: Run mcpguard audit
+      shell: bash
+      run: |
+        "${RUNNER_TEMP}/mcpguard" audit \
+          --format "${{ inputs.format }}" \
+          --fail-on "${{ inputs.fail-on }}" \
+          --out "${{ inputs.output }}" \
+          ${{ inputs.path }}

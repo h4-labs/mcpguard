@@ -20,6 +20,7 @@ jobs:
           go-version: "1.23"
       - run: go vet ./...
       - run: go test -race -v ./...
+      - run: go build -o /tmp/mcpguard ./cmd/mcpguard
 
   node:
     runs-on: ubuntu-latest

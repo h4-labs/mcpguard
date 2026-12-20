@@ -1,6 +1,6 @@
 {
   "name": "@h4-labs/mcp-guard",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-dependency runtime security middleware for MCP servers: tool schema pinning, path/SSRF/shell guards, and redacted OCSF audit logs.",
   "license": "MIT",
   "type": "module",
