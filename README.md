@@ -11,7 +11,16 @@ Zero-dependency security scanner (CLI + SARIF 2.1.0 + GitHub Action) and runtime
 ## Install CLI
 
 ```bash
-go install github.com/h4-labs/mcpguard/cmd/mcpguard@latest
+# Homebrew (macOS / Linux)
+brew tap h4-labs/tap
+brew install mcpguard
+
+# Scoop (Windows)
+scoop bucket add h4-labs https://github.com/h4-labs/scoop-bucket
+scoop install h4-labs/mcpguard
+
+# Go
+go install github.com/h4-labs/mcpguard/cmd/mcpguard@v0.3.1
 ```
 
 Requires Go 1.23+. No external Go module dependencies.
