@@ -99,7 +99,7 @@ mcpguard v0.3.0: 0 findings across 2 scanned file(s)
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: h4-labs/mcpguard@v0.3.1
+- uses: h4-labs/mcpguard@v0.4.0
   with:
     path: "."
     format: sarif
@@ -166,6 +166,8 @@ go vet ./... && go test -race -v ./...
 go build ./cmd/mcpguard
 cd ts && npm test && npm pack --dry-run
 ```
+
+See [docs/benchmark.md](docs/benchmark.md) for the measured corpus matrix covering `audit/testdata`, OpenCode `mcp` array commands, Claude Code project-scoped `mcpServers`, and URL/arg credential redaction.
 
 ## License
 

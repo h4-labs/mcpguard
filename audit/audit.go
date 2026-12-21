@@ -15,7 +15,7 @@ import (
 )
 
 // Version is the mcpguard release version reported by audit outputs and the CLI.
-const Version = "0.3.1"
+const Version = "0.4.0"
 
 // Finding describes a single static security issue discovered by ScanPaths.
 type Finding struct {
@@ -384,18 +384,38 @@ func scanMCPConfig(path string, data []byte, report *Report) {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return
 	}
-	var serversRaw json.RawMessage
-	if v, ok := raw["mcpServers"]; ok {
-		serversRaw = v
-	} else if v, ok := raw["servers"]; ok {
-		serversRaw = v
-	} else {
-		return
+	lines := splitLines(string(data))
+
+	// Top-level MCP server maps across Claude/Cursor/VS Code (mcpServers/servers) and OpenCode (mcp).
+	for _, sectionKey := range []string{"mcpServers", "servers", "mcp"} {
+		if v, ok := raw[sectionKey]; ok {
+			scanMCPServerMap(path, lines, sectionKey, v, report)
+		}
 	}
 
+	// Project-scoped MCP server maps inside Claude Code ~/.claude.json (projects.<path>.mcpServers).
+	if projectsRaw, ok := raw["projects"]; ok {
+		var projects map[string]map[string]json.RawMessage
+		if err := json.Unmarshal(projectsRaw, &projects); err == nil {
+			projNames := make([]string, 0, len(projects))
+			for p := range projects {
+				projNames = append(projNames, p)
+			}
+			sort.Strings(projNames)
+			for _, proj := range projNames {
+				if v, exists := projects[proj]["mcpServers"]; exists {
+					scanMCPServerMap(path, lines, "projects."+proj+".mcpServers", v, report)
+				}
+			}
+		}
+	}
+}
+
+func scanMCPServerMap(path string, lines []string, _ string, serversRaw json.RawMessage, report *Report) {
 	var servers map[string]struct {
-		Command string            `json:"command"`
+		Command json.RawMessage   `json:"command"`
 		Args    []string          `json:"args"`
+		URL     string            `json:"url"`
 		Env     map[string]string `json:"env"`
 		Headers map[string]string `json:"headers"`
 	}
@@ -403,7 +423,6 @@ func scanMCPConfig(path string, data []byte, report *Report) {
 		return
 	}
 
-	lines := splitLines(string(data))
 	serverNames := make([]string, 0, len(servers))
 	for name := range servers {
 		serverNames = append(serverNames, name)
@@ -412,10 +431,11 @@ func scanMCPConfig(path string, data []byte, report *Report) {
 
 	for _, name := range serverNames {
 		srv := servers[name]
-		// MCPG-003: unpinned npx / uvx package execution
-		cmd := strings.ToLower(filepath.Base(srv.Command))
+		cmdRaw, args := parseCommandAndArgs(srv.Command, srv.Args)
+		// MCPG-003: unpinned npx / uvx package execution (supports both string and array command)
+		cmd := strings.ToLower(filepath.Base(cmdRaw))
 		if cmd == "npx" || cmd == "npx.cmd" {
-			if pkg := firstPackageArg(srv.Args); pkg != "" && !reNpxVersion.MatchString(pkg) {
+			if pkg := firstPackageArg(args); pkg != "" && !reNpxVersion.MatchString(pkg) {
 				line := findLineContaining(lines, pkg)
 				report.Findings = append(report.Findings, Finding{
 					RuleID:      "MCPG-003",
@@ -424,12 +444,12 @@ func scanMCPConfig(path string, data []byte, report *Report) {
 					File:        path,
 					Line:        line,
 					Message:     fmt.Sprintf("MCP server %q runs unpinned npx package %q", name, pkg),
-					Evidence:    fmt.Sprintf("command=%s pkg=%s", srv.Command, pkg),
+					Evidence:    fmt.Sprintf("command=%s pkg=%s", cmdRaw, pkg),
 					Remediation: fmt.Sprintf("Pin %q to an exact version (e.g., %s@<version>) to prevent silent upstream code changes.", pkg, pkg),
 				})
 			}
 		} else if cmd == "uvx" || cmd == "uvx.exe" {
-			if pkg := firstPackageArg(srv.Args); pkg != "" && !reUvxVersion.MatchString(pkg) {
+			if pkg := firstPackageArg(args); pkg != "" && !reUvxVersion.MatchString(pkg) {
 				line := findLineContaining(lines, pkg)
 				report.Findings = append(report.Findings, Finding{
 					RuleID:      "MCPG-003",
@@ -438,16 +458,75 @@ func scanMCPConfig(path string, data []byte, report *Report) {
 					File:        path,
 					Line:        line,
 					Message:     fmt.Sprintf("MCP server %q runs unpinned uvx package %q", name, pkg),
-					Evidence:    fmt.Sprintf("command=%s pkg=%s", srv.Command, pkg),
+					Evidence:    fmt.Sprintf("command=%s pkg=%s", cmdRaw, pkg),
 					Remediation: fmt.Sprintf("Pin %q to an exact version (e.g., %s==<version>).", pkg, pkg),
 				})
 			}
 		}
 
-		// MCPG-004: hardcoded credentials in env or headers (always redacted)
+		// MCPG-004: hardcoded credentials in env, headers, url, or args (always redacted)
 		checkSecretMap(path, lines, name, "env", srv.Env, report)
 		checkSecretMap(path, lines, name, "headers", srv.Headers, report)
+		if srv.URL != "" && !strings.HasPrefix(srv.URL, "${") && containsCredential(srv.URL) {
+			line := findLineContaining(lines, `"url"`)
+			report.Findings = append(report.Findings, Finding{
+				RuleID:      "MCPG-004",
+				Severity:    "high",
+				CWE:         "CWE-798",
+				File:        path,
+				Line:        line,
+				Message:     fmt.Sprintf("MCP server %q embeds a hardcoded credential in url", name),
+				Evidence:    "url=[REDACTED]",
+				Remediation: "Move authentication tokens out of MCP URL query parameters into secret-backed environment variables or headers.",
+			})
+		}
+		for _, a := range args {
+			if strings.HasPrefix(a, "${") || strings.HasPrefix(a, "$") {
+				continue
+			}
+			if containsCredential(a) {
+				line := findLineContaining(lines, truncateArgNeedle(a))
+				report.Findings = append(report.Findings, Finding{
+					RuleID:      "MCPG-004",
+					Severity:    "high",
+					CWE:         "CWE-798",
+					File:        path,
+					Line:        line,
+					Message:     fmt.Sprintf("MCP server %q embeds a hardcoded credential in args", name),
+					Evidence:    "args=[REDACTED]",
+					Remediation: "Pass credentials via secret-backed environment variables rather than literal command-line arguments.",
+				})
+				break
+			}
+		}
 	}
+}
+
+func parseCommandAndArgs(raw json.RawMessage, extraArgs []string) (string, []string) {
+	if len(raw) == 0 {
+		return "", extraArgs
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s, extraArgs
+	}
+	var arr []string
+	if err := json.Unmarshal(raw, &arr); err == nil && len(arr) > 0 {
+		combined := append([]string(nil), arr[1:]...)
+		combined = append(combined, extraArgs...)
+		return arr[0], combined
+	}
+	return "", extraArgs
+}
+
+func truncateArgNeedle(a string) string {
+	if idx := strings.Index(a, "="); idx > 0 {
+		return a[:idx+1]
+	}
+	if len(a) > 12 {
+		return a[:12]
+	}
+	return a
 }
 
 func checkSecretMap(path string, lines []string, serverName, section string, m map[string]string, report *Report) {
