@@ -99,7 +99,7 @@ mcpguard v0.3.0: 0 findings across 2 scanned file(s)
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: h4-labs/mcpguard@v0.3.0
+- uses: h4-labs/mcpguard@v0.3.1
   with:
     path: "."
     format: sarif
