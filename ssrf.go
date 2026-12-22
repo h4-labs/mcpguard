@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -73,7 +74,54 @@ func CheckURL(rawURL string, opts SSRFOptions) error {
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return CheckIP(addr, opts)
 	}
+	if addr, ok := parseLegacyIPv4(host); ok {
+		return CheckIP(addr, opts)
+	}
 	return nil
+}
+
+// parseLegacyIPv4 parses decimal integer, hex, octal, and shorthand IPv4 host
+// forms (e.g. 2852039166, 0xa9fea9fe, 0251.0376.0251.0376, 127.1) accepted by
+// legacy libc inet_aton resolvers so CheckURL cannot be bypassed statically.
+func parseLegacyIPv4(host string) (netip.Addr, bool) {
+	parts := strings.Split(host, ".")
+	if len(parts) < 1 || len(parts) > 4 {
+		return netip.Addr{}, false
+	}
+	vals := make([]uint64, len(parts))
+	for i, p := range parts {
+		if p == "" {
+			return netip.Addr{}, false
+		}
+		v, err := strconv.ParseUint(p, 0, 32)
+		if err != nil {
+			return netip.Addr{}, false
+		}
+		vals[i] = v
+	}
+	var ip uint32
+	switch len(vals) {
+	case 1:
+		ip = uint32(vals[0])
+	case 2:
+		if vals[0] > 0xff || vals[1] > 0xffffff {
+			return netip.Addr{}, false
+		}
+		ip = uint32(vals[0]<<24 | vals[1])
+	case 3:
+		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xffff {
+			return netip.Addr{}, false
+		}
+		ip = uint32(vals[0]<<24 | vals[1]<<16 | vals[2])
+	case 4:
+		for _, v := range vals {
+			if v > 0xff {
+				return netip.Addr{}, false
+			}
+		}
+		ip = uint32(vals[0]<<24 | vals[1]<<16 | vals[2]<<8 | vals[3])
+	}
+	return netip.AddrFrom4([4]byte{byte(ip >> 24), byte(ip >> 16), byte(ip >> 8), byte(ip)}), true
 }
 
 func sameOrigin(a, b *url.URL) bool {

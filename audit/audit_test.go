@@ -130,3 +130,37 @@ export function run() {
 		t.Fatalf("unexpected rule counts %v: %+v", seen, report.Findings)
 	}
 }
+
+func TestDiscoverConfigs_FindsModernAgentPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	paths := []string{
+		filepath.Join(home, ".cursor", "mcp.json"),
+		filepath.Join(home, ".claude.json"),
+		filepath.Join(home, ".config", "opencode", "opencode.json"),
+		filepath.Join(home, ".kiro", "settings", "mcp.json"),
+		filepath.Join(home, ".trae", "mcp.json"),
+		filepath.Join(home, ".aws", "amazonq", "mcp.json"),
+	}
+	for _, p := range paths {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	found := DiscoverConfigs()
+	foundSet := map[string]bool{}
+	for _, f := range found {
+		foundSet[filepath.Clean(f)] = true
+	}
+	for _, p := range paths {
+		if !foundSet[filepath.Clean(p)] {
+			t.Errorf("expected DiscoverConfigs to find %s; got %v", p, found)
+		}
+	}
+}

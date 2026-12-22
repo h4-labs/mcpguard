@@ -88,4 +88,36 @@ func TestCLI_AuditFormatsAndFailOn(t *testing.T) {
 			t.Fatalf("exit code = %d, want 2", code)
 		}
 	})
+
+	t.Run("help unknown noargs and discover", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		if code := run(nil, &out, &errBuf); code != 2 {
+			t.Fatalf("no args exit code = %d, want 2", code)
+		}
+		if code := run([]string{"bogus"}, &out, &errBuf); code != 2 {
+			t.Fatalf("unknown cmd exit code = %d, want 2", code)
+		}
+		if code := run([]string{"help"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "mcpguard audit") {
+			t.Fatalf("help failed: code=%d out=%q", code, out.String())
+		}
+		out.Reset()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		origWD, _ := os.Getwd()
+		_ = os.Chdir(home)
+		defer func() { _ = os.Chdir(origWD) }()
+		if code := run([]string{"audit", "--discover"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "no local MCP") {
+			t.Fatalf("discover empty failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	})
+
+	t.Run("fail-on medium and low", func(t *testing.T) {
+		for _, sev := range []string{"medium", "low"} {
+			var out, errBuf bytes.Buffer
+			if code := run([]string{"audit", "--fail-on", sev, vulnDir}, &out, &errBuf); code != 1 {
+				t.Fatalf("fail-on %s on vulnDir: code=%d, want 1", sev, code)
+			}
+		}
+	})
 }

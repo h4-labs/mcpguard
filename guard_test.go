@@ -122,6 +122,12 @@ func TestCheckURL(t *testing.T) {
 	blocked := []string{
 		"http://api.example.com/v1", // HTTP disabled by default
 		"https://169.254.169.254/latest/meta-data/",
+		"https://2852039166/latest/meta-data/",
+		"https://0xa9fea9fe/latest/meta-data/",
+		"https://0251.0376.0251.0376/latest/meta-data/",
+		"https://0177.0.0.1/admin",
+		"https://127.1/admin",
+		"https://0/admin",
 		"https://metadata.google.internal/computeMetadata/v1/",
 		"https://127.0.0.1:8080/admin",
 		"https://localhost./admin",

@@ -16,6 +16,11 @@ func DiscoverConfigs() []string {
 			filepath.Join(home, ".cursor", "mcp.json"),
 			filepath.Join(home, ".codeium", "windsurf", "mcp_config.json"),
 			filepath.Join(home, ".config", "Claude", "claude_desktop_config.json"),
+			filepath.Join(home, ".claude.json"),
+			filepath.Join(home, ".config", "opencode", "opencode.json"),
+			filepath.Join(home, ".kiro", "settings", "mcp.json"),
+			filepath.Join(home, ".trae", "mcp.json"),
+			filepath.Join(home, ".aws", "amazonq", "mcp.json"),
 		)
 		switch runtime.GOOS {
 		case "darwin":
@@ -33,6 +38,7 @@ func DiscoverConfigs() []string {
 
 	candidates = append(candidates,
 		filepath.Join(".vscode", "mcp.json"),
+		"opencode.json",
 		".mcp.json",
 	)
 
