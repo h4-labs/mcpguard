@@ -169,6 +169,10 @@ cd ts && npm test && npm pack --dry-run
 
 See [docs/benchmark.md](docs/benchmark.md) for the measured corpus matrix covering `audit/testdata`, OpenCode `mcp` array commands, Claude Code project-scoped `mcpServers`, and URL/arg credential redaction.
 
+## Ecosystem
+
+`mcpguard` SARIF 2.1.0 reports feed directly into [`h4-labs/casegraph`](https://github.com/h4-labs/casegraph) (`casegraph auto`, [interactive demo](https://h4-labs.github.io/casegraph/workbench/)) alongside `zizmor`, `betterleaks`, `trivy`, and CycloneDX SBOMs.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
