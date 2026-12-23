@@ -15,7 +15,7 @@ import (
 )
 
 // Version is the mcpguard release version reported by audit outputs and the CLI.
-const Version = "0.4.1"
+const Version = "0.4.2"
 
 // Finding describes a single static security issue discovered by ScanPaths.
 type Finding struct {

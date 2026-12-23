@@ -30,20 +30,40 @@ var blockedMetadataHosts = map[string]struct{}{
 	"metadata.azure.internal":  {},
 }
 
-var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+var (
+	cgnatPrefix      = netip.MustParsePrefix("100.64.0.0/10")
+	siteLocal6Prefix = netip.MustParsePrefix("fec0::/10")
+	nat64WellKnown   = netip.MustParsePrefix("64:ff9b::/96")
+	nat64LocalUse    = netip.MustParsePrefix("64:ff9b:1::/48")
+	benchV4Prefix    = netip.MustParsePrefix("198.18.0.0/15")
+	docV4Prefix1     = netip.MustParsePrefix("192.0.2.0/24")
+	docV4Prefix2     = netip.MustParsePrefix("198.51.100.0/24")
+	docV4Prefix3     = netip.MustParsePrefix("203.0.113.0/24")
+)
 
 // CheckIP rejects loopback (unless AllowLocalhost), RFC1918, link-local,
-// cloud metadata, CGNAT, unspecified, multicast, and IPv4-mapped IPv6 variants.
+// cloud metadata, CGNAT, NAT64, benchmarking/TEST-NET, site-local IPv6,
+// unspecified, multicast, and IPv4-mapped IPv6 variants.
 func CheckIP(ip netip.Addr, opts SSRFOptions) error {
 	unmapped := ip.Unmap()
+	if !unmapped.IsValid() {
+		return &Violation{Code: CodeSSRF, Detail: fmt.Sprintf("invalid IP %s blocked", ip)}
+	}
 	if !opts.AllowLocalhost && unmapped.IsLoopback() {
 		return &Violation{Code: CodeSSRF, Detail: fmt.Sprintf("loopback IP %s blocked", ip)}
 	}
 	if unmapped.IsPrivate() || unmapped.IsLinkLocalUnicast() || unmapped.IsLinkLocalMulticast() || unmapped.IsUnspecified() || unmapped.IsMulticast() {
 		return &Violation{Code: CodeSSRF, Detail: fmt.Sprintf("non-public IP %s blocked", ip)}
 	}
-	if unmapped.Is4() && cgnatPrefix.Contains(unmapped) {
-		return &Violation{Code: CodeSSRF, Detail: fmt.Sprintf("CGNAT IP %s blocked", ip)}
+	if cgnatPrefix.Contains(unmapped) ||
+		siteLocal6Prefix.Contains(unmapped) ||
+		nat64WellKnown.Contains(unmapped) ||
+		nat64LocalUse.Contains(unmapped) ||
+		benchV4Prefix.Contains(unmapped) ||
+		docV4Prefix1.Contains(unmapped) ||
+		docV4Prefix2.Contains(unmapped) ||
+		docV4Prefix3.Contains(unmapped) {
+		return &Violation{Code: CodeSSRF, Detail: fmt.Sprintf("reserved/non-public IP %s blocked", ip)}
 	}
 	return nil
 }
@@ -60,6 +80,9 @@ func CheckURL(rawURL string, opts SSRFOptions) error {
 		return &Violation{Code: CodeSSRF, Detail: fmt.Sprintf("disallowed URL scheme %q", u.Scheme)}
 	}
 
+	if u.User != nil {
+		return &Violation{Code: CodeSSRF, Detail: fmt.Sprintf("userinfo embedded in URL %q blocked", rawURL)}
+	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	if host == "" {
 		return &Violation{Code: CodeSSRF, Detail: "empty hostname"}

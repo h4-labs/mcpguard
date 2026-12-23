@@ -49,12 +49,20 @@ func CheckPath(rawPath string, allowedRoots []string) error {
 	if strings.ContainsRune(rawPath, 0) || strings.TrimSpace(rawPath) == "" {
 		return &Violation{Code: CodePathTraversal, Detail: "empty or NUL-byte path argument"}
 	}
-	// Reject URL-encoded slashes or dots before normalization hides them.
-	lower := strings.ToLower(rawPath)
-	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
-		if decoded, err := url.PathUnescape(rawPath); err == nil && decoded != rawPath {
-			return &Violation{Code: CodePathTraversal, Detail: fmt.Sprintf("encoded path delimiter rejected in %q", rawPath)}
+	// Reject URL-encoded (including double-encoded) slashes or dots before normalization hides them.
+	curDec := rawPath
+	for i := 0; i < 3; i++ {
+		lower := strings.ToLower(curDec)
+		if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
+			if decoded, err := url.PathUnescape(curDec); err == nil && decoded != curDec {
+				return &Violation{Code: CodePathTraversal, Detail: fmt.Sprintf("encoded path delimiter rejected in %q", rawPath)}
+			}
 		}
+		decoded, err := url.PathUnescape(curDec)
+		if err != nil || decoded == curDec {
+			break
+		}
+		curDec = decoded
 	}
 	if strings.Contains(rawPath, "\x00") {
 		return &Violation{Code: CodePathTraversal, Detail: "NUL byte in path"}
