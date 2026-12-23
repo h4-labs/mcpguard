@@ -36,7 +36,10 @@ jobs:
           go-version: "1.23"
           cache: false
       - run: go test ./...
-      - run: CGO_ENABLED=0 go build -trimpath -o mcpguard.exe ./cmd/mcpguard
+      - name: Build Windows binary
+        env:
+          CGO_ENABLED: "0"
+        run: go build -trimpath -o mcpguard.exe ./cmd/mcpguard
 
   node:
     runs-on: ubuntu-latest
