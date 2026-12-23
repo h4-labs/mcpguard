@@ -31,10 +31,13 @@ var blockedMetadataHosts = map[string]struct{}{
 }
 
 var (
+	thisNetV4Prefix  = netip.MustParsePrefix("0.0.0.0/8")
 	cgnatPrefix      = netip.MustParsePrefix("100.64.0.0/10")
 	siteLocal6Prefix = netip.MustParsePrefix("fec0::/10")
 	nat64WellKnown   = netip.MustParsePrefix("64:ff9b::/96")
 	nat64LocalUse    = netip.MustParsePrefix("64:ff9b:1::/48")
+	sixToFourPrefix  = netip.MustParsePrefix("2002::/16")
+	teredoPrefix     = netip.MustParsePrefix("2001::/32")
 	benchV4Prefix    = netip.MustParsePrefix("198.18.0.0/15")
 	docV4Prefix1     = netip.MustParsePrefix("192.0.2.0/24")
 	docV4Prefix2     = netip.MustParsePrefix("198.51.100.0/24")
@@ -55,10 +58,13 @@ func CheckIP(ip netip.Addr, opts SSRFOptions) error {
 	if unmapped.IsPrivate() || unmapped.IsLinkLocalUnicast() || unmapped.IsLinkLocalMulticast() || unmapped.IsUnspecified() || unmapped.IsMulticast() {
 		return &Violation{Code: CodeSSRF, Detail: fmt.Sprintf("non-public IP %s blocked", ip)}
 	}
-	if cgnatPrefix.Contains(unmapped) ||
+	if thisNetV4Prefix.Contains(unmapped) ||
+		cgnatPrefix.Contains(unmapped) ||
 		siteLocal6Prefix.Contains(unmapped) ||
 		nat64WellKnown.Contains(unmapped) ||
 		nat64LocalUse.Contains(unmapped) ||
+		sixToFourPrefix.Contains(unmapped) ||
+		teredoPrefix.Contains(unmapped) ||
 		benchV4Prefix.Contains(unmapped) ||
 		docV4Prefix1.Contains(unmapped) ||
 		docV4Prefix2.Contains(unmapped) ||
