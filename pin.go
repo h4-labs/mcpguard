@@ -50,9 +50,9 @@ func (p *ToolPinner) PinAll(tools []ToolDef) error {
 		p.mu.Unlock()
 		if prev != digest {
 			return &Violation{
-				Code:    CodeSchemaRugPull,
-				Tool:    t.Name,
-				Detail:  fmt.Sprintf("tool %q definition mutated after pin (was %s, now %s)", t.Name, prev[:12], digest[:12]),
+				Code:   CodeSchemaRugPull,
+				Tool:   t.Name,
+				Detail: fmt.Sprintf("tool %q definition mutated after pin (was %s, now %s)", t.Name, prev[:12], digest[:12]),
 			}
 		}
 	}

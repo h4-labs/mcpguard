@@ -35,10 +35,10 @@ func (v *Violation) Error() string {
 
 // Config configures the runtime MCP Guard middleware.
 type Config struct {
-	AllowedRoots   []string
-	SSRF           SSRFOptions
-	ShellArgTools  map[string]bool // if nil, checks common command argument keys across all tools
-	AuditWriter    io.Writer
+	AllowedRoots  []string
+	SSRF          SSRFOptions
+	ShellArgTools map[string]bool // if nil, checks common command argument keys across all tools
+	AuditWriter   io.Writer
 }
 
 // Guard enforces tool pinning, argument containment, and redacted OCSF logging.
