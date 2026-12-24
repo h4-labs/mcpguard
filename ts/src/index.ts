@@ -134,11 +134,24 @@ export function checkPath(rawPath: string, allowedRoots: string[]): void {
   if (!rawPath.trim() || rawPath.includes('\0')) {
     throw new McpViolationError('MCP_PATH_TRAVERSAL', 'empty or NUL-byte path argument');
   }
-  const lower = rawPath.toLowerCase();
-  if (lower.includes('%2e') || lower.includes('%2f') || lower.includes('%5c')) {
-    throw new McpViolationError('MCP_PATH_TRAVERSAL', `encoded path delimiter rejected in "${rawPath}"`);
+  let decoded = rawPath;
+  for (let i = 0; i < 16; i++) {
+    let next = decoded;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      break;
+    }
+    if (next === decoded) break;
+    decoded = next;
   }
-  const normalized = rawPath.replace(/\\/g, path.sep);
+  for (const cand of [rawPath, decoded]) {
+    const low = cand.toLowerCase();
+    if (cand.includes('\0') || low.includes('%2e') || low.includes('%2f') || low.includes('%5c')) {
+      throw new McpViolationError('MCP_PATH_TRAVERSAL', `encoded path delimiter rejected in "${rawPath}"`);
+    }
+  }
+  const normalized = decoded.replace(/\\/g, path.sep);
   const absTarget = path.resolve(path.normalize(normalized));
   for (const root of allowedRoots) {
     const absRoot = path.resolve(path.normalize(root));
@@ -176,13 +189,87 @@ const BLOCKED_METADATA_HOSTS = new Set([
 function isNonPublicIPv4(ip: string): boolean {
   const parts = ip.split('.').map((n) => Number(n));
   if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return false;
-  const [a, b] = parts;
+  const [a, b, c] = parts;
   if (a === 0 || a === 10 || a === 127) return true;
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0 && c === 2) return true; // TEST-NET-1
+  if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
   if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
   if (a >= 224) return true;
+  return false;
+}
+
+function parseLegacyIPv4(host: string): string | null {
+  const parts = host.split('.');
+  if (parts.length < 1 || parts.length > 4) return null;
+  const vals: number[] = [];
+  for (const p of parts) {
+    if (!p) return null;
+    if (!/^(?:0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)$/.test(p)) return null;
+    let v: number;
+    if (/^0[xX]/.test(p)) v = parseInt(p, 16);
+    else if (p.length > 1 && p.startsWith('0')) v = parseInt(p, 8);
+    else v = parseInt(p, 10);
+    if (!Number.isFinite(v) || v < 0 || v > 0xffffffff) return null;
+    vals.push(v);
+  }
+  let n: number;
+  if (vals.length === 1) n = vals[0];
+  else if (vals.length === 2) {
+    if (vals[0] > 0xff || vals[1] > 0xffffff) return null;
+    n = ((vals[0] << 24) >>> 0) + vals[1];
+  } else if (vals.length === 3) {
+    if (vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xffff) return null;
+    n = ((vals[0] << 24) >>> 0) + (vals[1] << 16) + vals[2];
+  } else {
+    if (vals.some((v) => v > 0xff)) return null;
+    n = ((vals[0] << 24) >>> 0) + (vals[1] << 16) + (vals[2] << 8) + vals[3];
+  }
+  return `${(n >>> 24) & 0xff}.${(n >>> 16) & 0xff}.${(n >>> 8) & 0xff}.${n & 0xff}`;
+}
+
+function expandIPv6Groups(ip: string): number[] | null {
+  const halves = ip.toLowerCase().split('::');
+  if (halves.length > 2) return null;
+  const parsePart = (s: string): number[] | null => {
+    if (!s) return [];
+    const tokens = s.split(':');
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.includes('.')) {
+        if (i !== tokens.length - 1 || isIP(tok) !== 4) return null;
+        const [a, b, c, d] = tok.split('.').map(Number);
+        out.push((a << 8) | b, (c << 8) | d);
+      } else if (/^[0-9a-f]{1,4}$/.test(tok)) {
+        out.push(parseInt(tok, 16));
+      } else {
+        return null;
+      }
+    }
+    return out;
+  };
+  const left = parsePart(halves[0]);
+  if (!left) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const right = parsePart(halves[1]);
+  if (!right || left.length + right.length >= 8) return null;
+  const zeros = new Array<number>(8 - left.length - right.length).fill(0);
+  return [...left, ...zeros, ...right];
+}
+
+function isReservedIPv6(ip: string): boolean {
+  const g = expandIPv6Groups(ip);
+  if (!g) return false;
+  if (g[0] === 0x2002) return true; // 2002::/16 (6to4)
+  if (g[0] === 0x2001 && g[1] === 0x0000) return true; // 2001::/32 (Teredo)
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) return true; // 64:ff9b::/96 (NAT64)
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001) return true; // 64:ff9b:1::/48 (NAT64 local)
+  if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 (site-local)
   return false;
 }
 
@@ -218,6 +305,7 @@ export function checkIP(rawIp: string, opts: SSRFOptions = {}): void {
       ip.startsWith('fc') ||
       ip.startsWith('fd') ||
       ip.startsWith('ff') ||
+      isReservedIPv6(ip) ||
       (mapped && isNonPublicIPv4(mapped))
     ) {
       throw new McpViolationError('MCP_SSRF_BLOCKED', `non-public IPv6 ${ip} blocked`);
@@ -238,6 +326,9 @@ export function checkUrl(rawUrl: string, opts: SSRFOptions = {}): void {
   if (scheme !== 'https' && !(opts.allowHttp && scheme === 'http')) {
     throw new McpViolationError('MCP_SSRF_BLOCKED', `disallowed URL scheme "${scheme}"`);
   }
+  if (parsed.username || parsed.password) {
+    throw new McpViolationError('MCP_SSRF_BLOCKED', `userinfo embedded in URL "${rawUrl}" blocked`);
+  }
   const host = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
   if (!host) throw new McpViolationError('MCP_SSRF_BLOCKED', 'empty hostname');
   if (!opts.allowLocalhost && (host === 'localhost' || host.endsWith('.localhost'))) {
@@ -248,6 +339,11 @@ export function checkUrl(rawUrl: string, opts: SSRFOptions = {}): void {
   }
   if (isIP(host) !== 0) {
     checkIP(host, opts);
+    return;
+  }
+  const legacy = parseLegacyIPv4(host);
+  if (legacy) {
+    checkIP(legacy, opts);
   }
 }
 

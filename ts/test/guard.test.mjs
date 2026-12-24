@@ -40,6 +40,15 @@ test('checkPath enforces allowedRoots and blocks traversal', () => {
     () => checkPath(`${root}/%2e%2e/secret`, [root]),
     (err) => err instanceof McpViolationError && err.code === 'MCP_PATH_TRAVERSAL'
   );
+  // Double- and quadruple-encoded traversals must also be blocked.
+  assert.throws(
+    () => checkPath(`${root}/%252e%252e/secret`, [root]),
+    (err) => err instanceof McpViolationError && err.code === 'MCP_PATH_TRAVERSAL'
+  );
+  assert.throws(
+    () => checkPath(`${root}/%2525252e%2525252e/etc/shadow`, [root]),
+    (err) => err instanceof McpViolationError && err.code === 'MCP_PATH_TRAVERSAL'
+  );
 });
 
 test('checkPath resolves symlinks/junctions and blocks escapes outside real roots', () => {
@@ -68,10 +77,25 @@ test('checkUrl and checkIP block metadata, loopback, and IPv4-mapped IPv6', () =
     'https://localhost./admin',
     'https://[::ffff:127.0.0.1]/admin',
     'https://10.0.0.1/internal',
+    'https://0.0.0.0/admin',
+    'https://198.18.0.1/bench',
+    'https://192.0.2.1/doc',
+    'https://198.51.100.1/doc',
+    'https://203.0.113.1/doc',
+    'https://[2002:7f00:0001::]/6to4',
+    'https://[2001:0000::1]/teredo',
+    'https://[64:ff9b::169.254.169.254]/nat64',
+    'https://[64:ff9b:1::1]/nat64local',
+    'https://[fec0::1]/sitelocal',
+    'https://user:pass@api.example.com/v1',
+    'https://2852039166/latest/meta-data/',
+    'https://0xa9fea9fe/latest/meta-data/',
+    'https://127.1/admin',
   ]) {
     assert.throws(
       () => checkUrl(bad),
-      (err) => err instanceof McpViolationError && err.code === 'MCP_SSRF_BLOCKED'
+      (err) => err instanceof McpViolationError && err.code === 'MCP_SSRF_BLOCKED',
+      `expected ${bad} blocked`
     );
   }
 });
