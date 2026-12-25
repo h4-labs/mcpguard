@@ -49,9 +49,9 @@ func CheckPath(rawPath string, allowedRoots []string) error {
 	if strings.ContainsRune(rawPath, 0) || strings.TrimSpace(rawPath) == "" {
 		return &Violation{Code: CodePathTraversal, Detail: "empty or NUL-byte path argument"}
 	}
-	// Reject URL-encoded (including double-encoded) slashes or dots before normalization hides them.
+	// Reject URL-encoded (including multi-layer encoded) slashes or dots before normalization hides them.
 	curDec := rawPath
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 16; i++ {
 		lower := strings.ToLower(curDec)
 		if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
 			if decoded, err := url.PathUnescape(curDec); err == nil && decoded != curDec {

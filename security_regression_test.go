@@ -20,9 +20,13 @@ func TestCheckURLBlocksNAT64AndUserinfo(t *testing.T) {
 }
 
 func TestCheckPathBlocksDoubleEncodedTraversal(t *testing.T) {
-	err := CheckPath("%252e%252e%252fetc/passwd", []string{"/srv/workspace"})
-	if err == nil {
-		t.Fatal("expected path traversal violation for double-encoded traversal")
+	for _, p := range []string{
+		"%252e%252e%252fetc/passwd",
+		"%2525252e%2525252e/etc/shadow",
+	} {
+		if err := CheckPath(p, []string{"/srv/workspace"}); err == nil {
+			t.Fatalf("expected path traversal violation for encoded traversal %q", p)
+		}
 	}
 }
 

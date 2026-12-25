@@ -46,11 +46,23 @@ var (
 
 // CheckIP rejects loopback (unless AllowLocalhost), RFC1918, link-local,
 // cloud metadata, CGNAT, NAT64, benchmarking/TEST-NET, site-local IPv6,
-// unspecified, multicast, and IPv4-mapped IPv6 variants.
+// unspecified, multicast, IPv4-mapped, IPv4-translated, and deprecated IPv4-compatible IPv6 variants.
 func CheckIP(ip netip.Addr, opts SSRFOptions) error {
-	unmapped := ip.Unmap()
+	unmapped := ip.WithZone("").Unmap()
 	if !unmapped.IsValid() {
 		return &Violation{Code: CodeSSRF, Detail: fmt.Sprintf("invalid IP %s blocked", ip)}
+	}
+	if unmapped.Is6() {
+		b := unmapped.As16()
+		leadZero8 := b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 && b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0
+		// RFC 2765 IPv4-translated (::ffff:0:0:0/96)
+		if leadZero8 && b[8] == 0xff && b[9] == 0xff && b[10] == 0 && b[11] == 0 {
+			return CheckIP(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), opts)
+		}
+		// Deprecated IPv4-compatible (::/96, excluding :: and ::1)
+		if leadZero8 && b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0 && (b[12] != 0 || b[13] != 0 || b[14] != 0 || b[15] > 1) {
+			return CheckIP(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), opts)
+		}
 	}
 	if !opts.AllowLocalhost && unmapped.IsLoopback() {
 		return &Violation{Code: CodeSSRF, Detail: fmt.Sprintf("loopback IP %s blocked", ip)}
