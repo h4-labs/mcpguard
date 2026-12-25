@@ -42,7 +42,10 @@ jobs:
         run: go build -trimpath -o mcpguard.exe ./cmd/mcpguard
 
   node:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: ts
