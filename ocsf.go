@@ -9,9 +9,9 @@ import (
 )
 
 var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9\-._~+/]+=*`),
-	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`),
-	regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b`),
+	regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?i:Bearer)\s+[A-Za-z0-9\-._~+/]+=*)`),
+	regexp.MustCompile(`(?:^|[^A-Za-z0-9])(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`),
+	regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:sk-[A-Za-z0-9_-]{12,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|(?:AK|AS)IA[0-9A-Z]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|(?:gsk_|hf_|npm_)[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{16,}))`),
 }
 
 var sensitiveKeyHints = []string{"token", "secret", "password", "passwd", "api_key", "apikey", "authorization", "cookie", "private_key"}
@@ -31,13 +31,34 @@ type AuditEvent struct {
 	Args         map[string]any `json:"args_redacted,omitempty"`
 }
 
-// RedactString masks known credential patterns inside strings.
+// RedactString masks known credential patterns inside strings while preserving surrounding delimiters.
 func RedactString(s string) string {
 	out := s
 	for _, re := range secretPatterns {
-		out = re.ReplaceAllString(out, "[REDACTED]")
+		out = replaceSecretGroup1(out, re, "[REDACTED]")
 	}
 	return out
+}
+
+func replaceSecretGroup1(s string, re *regexp.Regexp, tag string) string {
+	var b strings.Builder
+	pos := 0
+	changed := false
+	for pos < len(s) {
+		idx := re.FindStringSubmatchIndex(s[pos:])
+		if idx == nil || len(idx) < 4 || idx[2] < 0 || idx[3] <= idx[2] {
+			break
+		}
+		changed = true
+		b.WriteString(s[pos : pos+idx[2]])
+		b.WriteString(tag)
+		pos += idx[3]
+	}
+	if !changed {
+		return s
+	}
+	b.WriteString(s[pos:])
+	return b.String()
 }
 
 // RedactMap deep-clones args while redacting secret-bearing keys and values.

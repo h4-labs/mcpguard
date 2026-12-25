@@ -384,9 +384,9 @@ export function checkShellArg(val) {
 }
 
 const SECRET_REGEXES = [
-  /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-  /\b(?:sk-[A-Za-z0-9_-]{12,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|(?:AK|AS)IA[0-9A-Z]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|(?:gsk_|hf_|npm_|pypi-)[A-Za-z0-9.-]{20,}|SG\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{16,})\b/g,
+  /(?<=^|[^A-Za-z0-9])Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi,
+  /(?<=^|[^A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  /(?<=^|[^A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{12,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|(?:AK|AS)IA[0-9A-Z]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|(?:gsk_|hf_|npm_)[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{16,})/g,
 ];
 
 const SENSITIVE_KEY_HINTS = ['token', 'secret', 'password', 'passwd', 'api_key', 'apikey', 'authorization', 'cookie', 'private_key'];

@@ -182,4 +182,21 @@ test('hashToolDef omits undefined keys and redactRecord recurses into array obje
   const s = JSON.stringify(red);
   assert.ok(!s.includes('1234567890abcdef'));
   assert.ok(!s.includes('0'.repeat(24)));
+
+  // Underscore-adjacent, back-to-back single-delimiter, extended prefixes, and benign npm_ env var names.
+  const ak1 = 'AK' + 'IA' + 'Q7W9X2M4K8P6V3N5';
+  const ak2 = 'AS' + 'IA' + 'Z2B4C6D8E1F3G5H7';
+  const gsk = 'gsk' + '_' + 'A1B2C3D4E5F6G7H8I9J0K1';
+  const hf = 'hf' + '_' + 'M1N2O3P4Q5R6S7T8U9V0W1';
+  const pypi = 'pypi' + '-' + 'AgEIcHlwaS5vcmcCJDEyMzQ1Njc4';
+  const aiza = 'AI' + 'za' + 'SyA1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q';
+  const sg = 'SG' + '.' + 'aBcDeFgHiJkLmN' + '.' + '0123456789abcdefXYZ';
+  const red2 = redactRecord({
+    under: `drop_${ak1},${ak2}.txt`,
+    ext: `k1_${gsk} k2_${hf} k3_${pypi} k4_${aiza} k5_${sg}`,
+    benign: 'npm_lifecycle_event_name_long_var npm_config_cache_dir_override',
+  });
+  assert.equal(red2.under, 'drop_[REDACTED],[REDACTED].txt');
+  assert.equal(red2.ext, 'k1_[REDACTED] k2_[REDACTED] k3_[REDACTED] k4_[REDACTED] k5_[REDACTED]');
+  assert.equal(red2.benign, 'npm_lifecycle_event_name_long_var npm_config_cache_dir_override');
 });
