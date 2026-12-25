@@ -30,6 +30,14 @@ func TestAudit_FloatingNpxTagsAndExtendedSecretPrefixes(t *testing.T) {
 				"command": "npx",
 				"args":    []string{"-y", "@example/mcp-server@1.2.3"},
 			},
+			"pinned_via_p": map[string]any{
+				"command": "npx",
+				"args":    []string{"-y", "-p", "@example/mcp-server@1.2.3", "mcp-server-bin"},
+			},
+			"floating_via_pkg": map[string]any{
+				"command": "npx",
+				"args":    []string{"-y", "--package=@example/tool@next", "tool-bin"},
+			},
 		},
 	}
 	b, err := json.MarshalIndent(cfgObj, "", "  ")
@@ -44,7 +52,7 @@ func TestAudit_FloatingNpxTagsAndExtendedSecretPrefixes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var sawFloating, sawPinnedFP bool
+	var sawFloating, sawFloatingPkg, sawPinnedFP, sawPinnedPFP bool
 	secrets := map[string]bool{}
 	for _, f := range rep.Findings {
 		if f.RuleID == "MCPG-003" && strings.Contains(f.Message, `"floating"`) {
@@ -53,8 +61,14 @@ func TestAudit_FloatingNpxTagsAndExtendedSecretPrefixes(t *testing.T) {
 				t.Fatalf("remediation must strip floating tag: %s", f.Remediation)
 			}
 		}
+		if f.RuleID == "MCPG-003" && strings.Contains(f.Message, `"floating_via_pkg"`) && strings.Contains(f.Message, "@example/tool@next") {
+			sawFloatingPkg = true
+		}
 		if f.RuleID == "MCPG-003" && strings.Contains(f.Message, `"pinned"`) {
 			sawPinnedFP = true
+		}
+		if f.RuleID == "MCPG-003" && strings.Contains(f.Message, `"pinned_via_p"`) {
+			sawPinnedPFP = true
 		}
 		if f.RuleID == "MCPG-004" {
 			secrets[f.Evidence] = true
@@ -63,8 +77,8 @@ func TestAudit_FloatingNpxTagsAndExtendedSecretPrefixes(t *testing.T) {
 			}
 		}
 	}
-	if !sawFloating || sawPinnedFP {
-		t.Fatalf("expected floating @latest flagged and @1.2.3 clean; findings=%+v", rep.Findings)
+	if !sawFloating || !sawFloatingPkg || sawPinnedFP || sawPinnedPFP {
+		t.Fatalf("unexpected npx pinning results (float=%v floatPkg=%v pinFP=%v pinPFP=%v); findings=%+v", sawFloating, sawFloatingPkg, sawPinnedFP, sawPinnedPFP, rep.Findings)
 	}
 	for _, want := range []string{"env.GHR=[REDACTED]", "env.STS=[REDACTED]", "env.STRIPE=[REDACTED]", "env.HF=[REDACTED]"} {
 		if !secrets[want] {

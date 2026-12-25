@@ -262,27 +262,35 @@ function expandIPv6Groups(ip: string): number[] | null {
   return [...left, ...zeros, ...right];
 }
 
-function isReservedIPv6(ip: string): boolean {
-  const g = expandIPv6Groups(ip);
-  if (!g) return false;
+function ipv4FromGroups(hi: number, lo: number): string {
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
+function isReservedIPv6Groups(g: number[]): boolean {
   if (g[0] === 0x2002) return true; // 2002::/16 (6to4)
   if (g[0] === 0x2001 && g[1] === 0x0000) return true; // 2001::/32 (Teredo)
   if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) return true; // 64:ff9b::/96 (NAT64)
   if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001) return true; // 64:ff9b:1::/48 (NAT64 local)
   if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 (site-local)
+  if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 (link-local)
+  if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 (unique local)
+  if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 (multicast)
   return false;
 }
 
-function unmapIPv4FromIPv6(host: string): string {
-  const lower = host.toLowerCase();
-  if (!lower.startsWith('::ffff:')) return '';
-  const tail = lower.slice(7);
-  if (isIP(tail) === 4) return tail;
-  const parts = tail.split(':');
-  if (parts.length === 2 && /^[0-9a-f]{1,4}$/.test(parts[0]) && /^[0-9a-f]{1,4}$/.test(parts[1])) {
-    const hi = parseInt(parts[0], 16);
-    const lo = parseInt(parts[1], 16);
-    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+function embeddedIPv4FromGroups(g: number[]): string {
+  const leadZero5 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
+  // IPv4-mapped IPv6: ::ffff:0:0/96 (including expanded 0:0:0:0:0:ffff:...)
+  if (leadZero5 && g[5] === 0xffff) {
+    return ipv4FromGroups(g[6], g[7]);
+  }
+  // IPv4-translated IPv6 (RFC 2765): ::ffff:0:0:0/96
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) {
+    return ipv4FromGroups(g[6], g[7]);
+  }
+  // Deprecated IPv4-compatible IPv6: ::/96 (excluding :: and ::1)
+  if (leadZero5 && g[5] === 0 && (g[6] !== 0 || g[7] > 1)) {
+    return ipv4FromGroups(g[6], g[7]);
   }
   return '';
 }
@@ -297,16 +305,19 @@ export function checkIP(rawIp: string, opts: SSRFOptions = {}): void {
     return;
   }
   if (ver === 6) {
-    const mapped = unmapIPv4FromIPv6(ip);
+    const g = expandIPv6Groups(ip);
+    if (!g) {
+      throw new McpViolationError('MCP_SSRF_BLOCKED', `invalid IPv6 address "${rawIp}"`);
+    }
+    const isUnspecified = g.every((x) => x === 0);
+    const isLoopback = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 1;
+    const mapped = embeddedIPv4FromGroups(g);
+    const mappedBlocked = mapped !== '' && !(opts.allowLocalhost && mapped.startsWith('127.')) && isNonPublicIPv4(mapped);
     if (
-      ip === '::' ||
-      (!opts.allowLocalhost && (ip === '::1' || mapped.startsWith('127.'))) ||
-      ip.startsWith('fe80:') ||
-      ip.startsWith('fc') ||
-      ip.startsWith('fd') ||
-      ip.startsWith('ff') ||
-      isReservedIPv6(ip) ||
-      (mapped && isNonPublicIPv4(mapped))
+      isUnspecified ||
+      (!opts.allowLocalhost && isLoopback) ||
+      isReservedIPv6Groups(g) ||
+      mappedBlocked
     ) {
       throw new McpViolationError('MCP_SSRF_BLOCKED', `non-public IPv6 ${ip} blocked`);
     }

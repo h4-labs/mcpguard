@@ -447,7 +447,7 @@ func scanMCPServerMap(path string, lines []string, _ string, serversRaw json.Raw
 		// MCPG-003: unpinned npx / uvx package execution (supports both string and array command)
 		cmd := strings.ToLower(filepath.Base(cmdRaw))
 		if cmd == "npx" || cmd == "npx.cmd" {
-			if pkg := firstPackageArg(args); pkg != "" && !isPinnedNpxPkg(pkg) {
+			if pkg := npxPackageArg(args); pkg != "" && !isPinnedNpxPkg(pkg) {
 				line := findLineContaining(lines, pkg)
 				basePkg := stripFloatingTag(pkg)
 				report.Findings = append(report.Findings, Finding{
@@ -577,6 +577,20 @@ func containsCredential(val string) bool {
 		}
 	}
 	return false
+}
+
+func npxPackageArg(args []string) string {
+	// Prefer explicit -p/--package specifiers so pinned `npx -p @scope/pkg@1.2.3 bin` does not FP on `bin`.
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if strings.HasPrefix(arg, "--package=") {
+			return strings.TrimPrefix(arg, "--package=")
+		}
+		if (arg == "--package" || arg == "-p") && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return firstPackageArg(args)
 }
 
 func firstPackageArg(args []string) string {
