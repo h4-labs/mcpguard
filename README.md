@@ -20,7 +20,7 @@ scoop bucket add h4-labs https://github.com/h4-labs/scoop-bucket
 scoop install h4-labs/mcpguard
 
 # Go
-go install github.com/h4-labs/mcpguard/cmd/mcpguard@v0.4.2
+go install github.com/h4-labs/mcpguard/cmd/mcpguard@v0.5.0
 ```
 
 Requires Go 1.23+. No external Go module dependencies.
@@ -99,7 +99,7 @@ mcpguard v0.3.0: 0 findings across 2 scanned file(s)
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: h4-labs/mcpguard@v0.4.2
+- uses: h4-labs/mcpguard@v0.5.0
   with:
     path: "."
     format: sarif

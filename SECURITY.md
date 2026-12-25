@@ -2,11 +2,11 @@
 
 ## Supported Versions
 
-Security fixes apply to `main` and the latest tagged release (`v0.1.x`).
+Security fixes apply to `main` and the latest tagged minor release (`v0.x`).
 
 ## Reporting a Vulnerability
 
-Report suspected vulnerabilities privately via GitHub Security Advisories (`Security` -> `Report a vulnerability`) or by emailing `facundonicolas.dev@gmail.com`.
+Report suspected vulnerabilities privately via GitHub Private Vulnerability Reporting (`Security` -> `Report a vulnerability`).
 
 Include:
 - Affected version or commit SHA
