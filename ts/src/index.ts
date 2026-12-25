@@ -50,9 +50,9 @@ export class McpViolationError extends Error {
 
 function canonicalize(v: unknown): string {
   if (v === null || typeof v !== 'object') return JSON.stringify(v);
-  if (Array.isArray(v)) return '[' + v.map((item) => canonicalize(item)).join(',') + ']';
+  if (Array.isArray(v)) return '[' + v.map((item) => (item === undefined ? 'null' : canonicalize(item))).join(',') + ']';
   const obj = v as Record<string, unknown>;
-  const keys = Object.keys(obj).sort();
+  const keys = Object.keys(obj).filter((k) => obj[k] !== undefined).sort();
   return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalize(obj[k])).join(',') + '}';
 }
 
@@ -416,7 +416,7 @@ export function checkShellArg(val: string): void {
 const SECRET_REGEXES = [
   /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi,
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-  /\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
+  /\b(?:sk-[A-Za-z0-9_-]{12,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|(?:AK|AS)IA[0-9A-Z]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|(?:gsk_|hf_|npm_|pypi-)[A-Za-z0-9.-]{20,}|SG\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{16,})\b/g,
 ];
 
 const SENSITIVE_KEY_HINTS = ['token', 'secret', 'password', 'passwd', 'api_key', 'apikey', 'authorization', 'cookie', 'private_key'];
@@ -437,7 +437,13 @@ export function redactRecord(obj: Record<string, unknown> | undefined): Record<s
     } else if (typeof v === 'string') {
       out[k] = redactString(v);
     } else if (Array.isArray(v)) {
-      out[k] = v.map((item) => (typeof item === 'string' ? redactString(item) : item));
+      out[k] = v.map((item) => {
+        if (typeof item === 'string') return redactString(item);
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          return redactRecord(item as Record<string, unknown>);
+        }
+        return item;
+      });
     } else if (v && typeof v === 'object') {
       out[k] = redactRecord(v as Record<string, unknown>);
     } else {
