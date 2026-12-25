@@ -90,8 +90,8 @@ mcpguard v0.3.0: 0 findings across 2 scanned file(s)
 |---|---|---|---|---|
 | `MCPG-001` | high | `CWE-59` | JS/TS/Go/Py | `startsWith(baseDir)` without trailing path separator; logical `\|\|` short-circuiting `realpath` ancestry checks |
 | `MCPG-002` | high | `CWE-918` | JS/TS | `fetch()` without explicit `redirect: "manual"`/`"error"`; literal-only `isPrivateOrLoopbackHost` without DNS lookup/pinning |
-| `MCPG-003` | high | `CWE-78` | JSON/Source | Unpinned `npx`/`uvx` MCP server packages; `shell: true`; `--no-sandbox` |
-| `MCPG-004` | high | `CWE-798` | JSON configs | Hardcoded API tokens (`sk-`, `ghp_`, `github_pat_`, `xox*`, `AKIA`, `AIza`, `Bearer eyJ...`) in `env`/`headers` (always redacted) |
+| `MCPG-003` | high | `CWE-78` | JSON/Source | Unpinned `npx`/`uvx` MCP server packages (including floating tags like `@latest`, `@next`, `@canary`, `*`); `shell: true`; `--no-sandbox` |
+| `MCPG-004` | high | `CWE-798` | JSON configs | Hardcoded API tokens (`sk-`, `[sr]k_(live\|test)_`, `gh[oprsu]_`, `github_pat_`, `glpat-`, `xox*`, `AKIA`/`ASIA`, `AIza`, `gsk_`, `hf_`, `npm_`, `pypi-`, `SG.`, `Bearer eyJ...`) in `env`/`headers`/`url`/`args` (always redacted) |
 | `MCPG-005` | medium | `CWE-668` | JS/TS/Go/Py | Wildcard binds (`0.0.0.0`, `::`) or HTTP `listen(port)` omitting an explicit loopback host |
 | `MCPG-006` | high | `CWE-94` | JS/TS | Unfiltered `Object.assign` or spread merging untrusted front-matter into runtime configuration |
 
