@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createMcpGuard,
+  hashToolDef,
+  redactRecord,
   checkPath,
   checkIP,
   checkUrl,
@@ -154,4 +156,23 @@ test('createMcpGuard blocks shell injection and redacts OCSF audit logs', () => 
   assert.ok(!raw.includes('eyJhbGciOiJIUzI1NiJ9'));
   assert.equal(events[0].status, 'Blocked');
   assert.equal(events[0].violation_code, 'MCP_SHELL_METACHAR');
+});
+
+test('hashToolDef omits undefined keys and redactRecord recurses into array objects', () => {
+  const h1 = hashToolDef({ name: 'demo', inputSchema: { a: 1, b: undefined } });
+  const h2 = hashToolDef({ name: 'demo', inputSchema: { a: 1 } });
+  assert.equal(h1, h2);
+
+  const ghr = 'gh' + 'r_' + '1234567890abcdefghijklmnop';
+  const sts = 'AS' + 'IA' + '1234567890ABCDEF';
+  const stripe = 'sk' + '_live_' + '0'.repeat(24);
+  const red = redactRecord({
+    items: [
+      { note: `leaked ${ghr}`, extra: sts },
+      { note: stripe },
+    ],
+  });
+  const s = JSON.stringify(red);
+  assert.ok(!s.includes('1234567890abcdef'));
+  assert.ok(!s.includes('0'.repeat(24)));
 });
