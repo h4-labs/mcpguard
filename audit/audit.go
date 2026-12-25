@@ -159,8 +159,9 @@ var (
 		regexp.MustCompile(`xox[abeprs]-[A-Za-z0-9-]{10,}`),
 		regexp.MustCompile(`(?:AK|AS)IA[0-9A-Z]{16}`),
 		regexp.MustCompile(`AIza[0-9A-Za-z_-]{35}`),
-		regexp.MustCompile(`\b(?:gsk_|hf_|npm_|pypi-)[A-Za-z0-9.-]{20,}`),
-		regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{16,}`),
+		regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:gsk_|hf_|npm_)[A-Za-z0-9]{20,})`),
+		regexp.MustCompile(`(?:^|[^A-Za-z0-9])(pypi-[A-Za-z0-9_-]{20,})`),
+		regexp.MustCompile(`(?:^|[^A-Za-z0-9])(SG\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{16,})`),
 		regexp.MustCompile(`(?i)Bearer\s+eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`),
 	}
 
@@ -690,7 +691,11 @@ func findLineContaining(lines []string, needle string) int {
 
 func truncateEvidence(s string) string {
 	for _, re := range credentialPatterns {
-		s = re.ReplaceAllString(s, "[REDACTED]")
+		if re.NumSubexp() >= 1 {
+			s = replaceGroup1(s, re, "[REDACTED]")
+		} else {
+			s = re.ReplaceAllString(s, "[REDACTED]")
+		}
 	}
 	count := 0
 	for i := range s {
@@ -700,6 +705,27 @@ func truncateEvidence(s string) string {
 		count++
 	}
 	return s
+}
+
+func replaceGroup1(s string, re *regexp.Regexp, tag string) string {
+	var b strings.Builder
+	pos := 0
+	changed := false
+	for pos < len(s) {
+		idx := re.FindStringSubmatchIndex(s[pos:])
+		if idx == nil || len(idx) < 4 || idx[2] < 0 || idx[3] <= idx[2] {
+			break
+		}
+		changed = true
+		b.WriteString(s[pos : pos+idx[2]])
+		b.WriteString(tag)
+		pos += idx[3]
+	}
+	if !changed {
+		return s
+	}
+	b.WriteString(s[pos:])
+	return b.String()
 }
 
 // SeverityRank maps severity names to sortable integers (higher = more severe).

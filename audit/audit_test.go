@@ -154,6 +154,11 @@ export function run() {
 	if !strings.HasSuffix(tr, "...") || len([]rune(tr)) != 120 {
 		t.Fatalf("unexpected UTF-8 truncation: runes=%d str=%q", len([]rune(tr)), tr)
 	}
+	// Underscore-adjacent hf_/pypi- tokens must still trigger MCPG-004 and redact.
+	hfTok := "hf_" + strings.Repeat("aB3cD4", 6)
+	if !containsCredential("drop_"+hfTok+".env") || strings.Contains(truncateEvidence("drop_"+hfTok), hfTok) {
+		t.Fatal("underscore-adjacent hf_ token bypassed detection or redaction")
+	}
 }
 
 func TestDiscoverConfigs_FindsModernAgentPaths(t *testing.T) {
