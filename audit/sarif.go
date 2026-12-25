@@ -3,6 +3,7 @@ package audit
 import (
 	"encoding/json"
 	"io"
+	"net/url"
 	"strings"
 )
 
@@ -107,7 +108,7 @@ func WriteSARIF(w io.Writer, report Report) error {
 				{
 					PhysicalLocation: sarifPhysicalLocation{
 						ArtifactLocation: sarifArtifactLocation{
-							URI: strings.ReplaceAll(f.File, `\`, `/`),
+							URI: encodeSARIFURI(f.File),
 						},
 						Region: sarifRegion{
 							StartLine: line,
@@ -139,6 +140,18 @@ func WriteSARIF(w io.Writer, report Report) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(doc)
+}
+
+func encodeSARIFURI(p string) string {
+	slash := strings.ReplaceAll(p, `\`, `/`)
+	parts := strings.Split(slash, "/")
+	for i, seg := range parts {
+		if i == 0 && len(seg) == 2 && seg[1] == ':' {
+			continue
+		}
+		parts[i] = url.PathEscape(seg)
+	}
+	return strings.Join(parts, "/")
 }
 
 func sarifLevel(sev string) string {

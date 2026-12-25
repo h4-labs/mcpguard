@@ -3,9 +3,9 @@
 package audit
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -152,11 +152,15 @@ var (
 	// MCPG-004 credential patterns
 	credentialPatterns = []*regexp.Regexp{
 		regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),
-		regexp.MustCompile(`ghp_[A-Za-z0-9]{20,}`),
+		regexp.MustCompile(`[sr]k_(?:live|test)_[A-Za-z0-9]{16,}`),
+		regexp.MustCompile(`gh[oprsu]_[A-Za-z0-9]{20,}`),
 		regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`),
-		regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`),
-		regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
+		regexp.MustCompile(`glpat-[A-Za-z0-9_-]{20,}`),
+		regexp.MustCompile(`xox[abeprs]-[A-Za-z0-9-]{10,}`),
+		regexp.MustCompile(`(?:AK|AS)IA[0-9A-Z]{16}`),
 		regexp.MustCompile(`AIza[0-9A-Za-z_-]{35}`),
+		regexp.MustCompile(`\b(?:gsk_|hf_|npm_|pypi-)[A-Za-z0-9.-]{20,}`),
+		regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{16,}`),
 		regexp.MustCompile(`(?i)Bearer\s+eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`),
 	}
 
@@ -234,13 +238,21 @@ func scanFile(path string, report *Report) error {
 	if ext != ".json" && !sourceExts[ext] {
 		return nil
 	}
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxFileSize {
 		return nil
 	}
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if int64(len(data)) > maxFileSize {
+		return nil
 	}
 	// Skip binary files containing NUL bytes.
 	for _, b := range data {
@@ -435,8 +447,9 @@ func scanMCPServerMap(path string, lines []string, _ string, serversRaw json.Raw
 		// MCPG-003: unpinned npx / uvx package execution (supports both string and array command)
 		cmd := strings.ToLower(filepath.Base(cmdRaw))
 		if cmd == "npx" || cmd == "npx.cmd" {
-			if pkg := firstPackageArg(args); pkg != "" && !reNpxVersion.MatchString(pkg) {
+			if pkg := firstPackageArg(args); pkg != "" && !isPinnedNpxPkg(pkg) {
 				line := findLineContaining(lines, pkg)
+				basePkg := stripFloatingTag(pkg)
 				report.Findings = append(report.Findings, Finding{
 					RuleID:      "MCPG-003",
 					Severity:    "high",
@@ -445,7 +458,7 @@ func scanMCPServerMap(path string, lines []string, _ string, serversRaw json.Raw
 					Line:        line,
 					Message:     fmt.Sprintf("MCP server %q runs unpinned npx package %q", name, pkg),
 					Evidence:    fmt.Sprintf("command=%s pkg=%s", cmdRaw, pkg),
-					Remediation: fmt.Sprintf("Pin %q to an exact version (e.g., %s@<version>) to prevent silent upstream code changes.", pkg, pkg),
+					Remediation: fmt.Sprintf("Pin %q to an exact version (e.g., %s@<version>) to prevent silent upstream code changes.", basePkg, basePkg),
 				})
 			}
 		} else if cmd == "uvx" || cmd == "uvx.exe" {
@@ -605,13 +618,31 @@ func isCommentLine(trimmed, ext string) bool {
 	return strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*")
 }
 
-func splitLines(s string) []string {
-	var out []string
-	sc := bufio.NewScanner(strings.NewReader(s))
-	for sc.Scan() {
-		out = append(out, sc.Text())
+func stripFloatingTag(pkg string) string {
+	if idx := strings.LastIndex(pkg, "@"); idx > 0 {
+		return pkg[:idx]
 	}
-	return out
+	return pkg
+}
+
+func isPinnedNpxPkg(pkg string) bool {
+	if !reNpxVersion.MatchString(pkg) {
+		return false
+	}
+	idx := strings.LastIndex(pkg, "@")
+	if idx <= 0 || idx+1 >= len(pkg) {
+		return false
+	}
+	ver := strings.ToLower(strings.TrimSpace(pkg[idx+1:]))
+	switch ver {
+	case "latest", "next", "canary", "beta", "alpha", "rc", "nightly", "dev", "head", "*":
+		return false
+	}
+	return true
+}
+
+func splitLines(s string) []string {
+	return strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
 }
 
 func findLineContaining(lines []string, needle string) int {
