@@ -166,6 +166,8 @@ function resolvePathNoPreClean(targetPath: string): string | null {
           redirected = true;
           break;
         }
+        rebuilt = fs.realpathSync(next);
+        continue;
       } catch {
         // Non-existent segment; keep accumulating literal path.
       }

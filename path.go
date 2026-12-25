@@ -61,6 +61,13 @@ func resolvePathNoPreClean(absTarget string) (string, error) {
 				redirected = true
 				break
 			}
+			// Canonicalize existing non-symlink segments (e.g., Windows 8.3 short names like RUNNER~1).
+			if lerr == nil {
+				if resolved, rerr := filepath.EvalSymlinks(next); rerr == nil {
+					rebuilt = resolved
+					continue
+				}
+			}
 			rebuilt = next
 		}
 		if !redirected {
