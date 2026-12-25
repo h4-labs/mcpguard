@@ -39,9 +39,14 @@ runs:
 
     - name: Run mcpguard audit
       shell: bash
+      env:
+        MG_FORMAT: ${{ inputs.format }}
+        MG_FAIL_ON: ${{ inputs.fail-on }}
+        MG_OUT: ${{ inputs.output }}
+        MG_PATH: ${{ inputs.path }}
       run: |
         "${RUNNER_TEMP}/mcpguard" audit \
-          --format "${{ inputs.format }}" \
-          --fail-on "${{ inputs.fail-on }}" \
-          --out "${{ inputs.output }}" \
-          ${{ inputs.path }}
+          --format "$MG_FORMAT" \
+          --fail-on "$MG_FAIL_ON" \
+          --out "$MG_OUT" \
+          "$MG_PATH"

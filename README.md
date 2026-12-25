@@ -50,7 +50,7 @@ Exit codes: `0` clean or below `--fail-on`, `1` findings at or above `--fail-on`
 
 ### Sample Output
 
-Captured from `mcpguard audit --fail-on none ./audit/testdata/vuln` (sample output recorded on `v0.3.0`; current release is `v0.4.2`):
+Captured from `mcpguard audit --fail-on none ./audit/testdata/vuln` (example output format; rule output unchanged from `v0.3.0`):
 
 ```text
 mcpguard v0.3.0: 7 finding(s) across 2 scanned file(s)
