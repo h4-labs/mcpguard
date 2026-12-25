@@ -139,6 +139,7 @@ var (
 
 	// MCPG-002 patterns
 	reFetchCall        = regexp.MustCompile(`\bfetch\s*\(`)
+	reRelativeFetch    = regexp.MustCompile(`\bfetch\s*\(\s*["'\x60](?:/(?:[^/"'\x60]|$)|\.\.?/)`)
 	reSafeRedirect     = regexp.MustCompile(`redirect\s*:\s*["'\x60](?:manual|error)["'\x60]`)
 	reLiteralHostCheck = regexp.MustCompile(`func(?:tion)?\s+isPrivateOrLoopbackHost\b`)
 	reDNSPinRef        = regexp.MustCompile(`(?:dns\.lookup|node:dns|undici|lookup\s*\(|SafeHTTPClient|safeFetch)`)
@@ -310,8 +311,9 @@ func scanSource(path, ext, content string, report *Report) {
 		}
 
 		// MCPG-002: outbound fetch without redirect: manual/error, or literal-only host filter
+		// Skip same-origin literal relative fetches (e.g. fetch("/api/status")); still flag "//host", variables, and absolute URLs.
 		if jsTSExts[ext] {
-			if reFetchCall.MatchString(rawLine) && !hasSafeRedirectNearby(lines, i, 8) && !strings.Contains(rawLine, "safeFetch") && !strings.Contains(rawLine, "fetchValidated") {
+			if reFetchCall.MatchString(rawLine) && !reRelativeFetch.MatchString(rawLine) && !hasSafeRedirectNearby(lines, i, 8) && !strings.Contains(rawLine, "safeFetch") && !strings.Contains(rawLine, "fetchValidated") {
 				report.Findings = append(report.Findings, Finding{
 					RuleID:      "MCPG-002",
 					Severity:    "high",
@@ -337,8 +339,13 @@ func scanSource(path, ext, content string, report *Report) {
 			}
 		}
 
-		// MCPG-003: shell: true or --no-sandbox
-		if reShellTrue.MatchString(rawLine) || reNoSandbox.MatchString(rawLine) {
+		// MCPG-003: shell: true or --no-sandbox (skip Go rule-definition strings/regex literals)
+		isGoRuleMeta := ext == ".go" && (strings.Contains(rawLine, "regexp.MustCompile") ||
+			strings.HasPrefix(trimmed, "Description:") ||
+			strings.HasPrefix(trimmed, "Remediation:") ||
+			strings.HasPrefix(trimmed, "Message:") ||
+			strings.HasPrefix(trimmed, "Title:"))
+		if !isGoRuleMeta && (reShellTrue.MatchString(rawLine) || reNoSandbox.MatchString(rawLine)) {
 			report.Findings = append(report.Findings, Finding{
 				RuleID:      "MCPG-003",
 				Severity:    "high",

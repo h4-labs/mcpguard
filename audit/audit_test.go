@@ -159,6 +159,47 @@ export function run() {
 	if !containsCredential("drop_"+hfTok+".env") || strings.Contains(truncateEvidence("drop_"+hfTok), hfTok) {
 		t.Fatal("underscore-adjacent hf_ token bypassed detection or redaction")
 	}
+
+	// Regression (dogfood FP): same-origin relative fetch("/api/...") must NOT trigger MCPG-002,
+	// while protocol-relative fetch("//evil.example/x") and dynamic fetch(url) MUST still fire.
+	fpDir := t.TempDir()
+	js := `async function ui() {
+  await fetch("/api/snapshot");
+  await fetch("./status.json");
+  await fetch("//evil.example/x");
+  await fetch(dynamicUrl);
+}
+`
+	if err := os.WriteFile(filepath.Join(fpDir, "app.js"), []byte(js), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	goFile := `package demo
+import "regexp"
+var re = regexp.MustCompile("--no-sandbox")
+var meta = RuleMetadata{
+	Description: "avoid shell: true and --no-sandbox",
+}
+var args = []string{"--no-sandbox"}
+`
+	if err := os.WriteFile(filepath.Join(fpDir, "rules.go"), []byte(goFile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fpRep, err := ScanPaths([]string{fpDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m2, m3 int
+	for _, f := range fpRep.Findings {
+		if f.RuleID == "MCPG-002" {
+			m2++
+		}
+		if f.RuleID == "MCPG-003" {
+			m3++
+		}
+	}
+	if m2 != 2 || m3 != 1 {
+		t.Fatalf("expected 2 MCPG-002 (//host + dynamicUrl) and 1 MCPG-003 (real args slice), got m2=%d m3=%d findings=%+v", m2, m3, fpRep.Findings)
+	}
 }
 
 func TestDiscoverConfigs_FindsModernAgentPaths(t *testing.T) {
