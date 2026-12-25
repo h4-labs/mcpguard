@@ -33,7 +33,7 @@ Scan a repository or directory:
 mcpguard audit .
 ```
 
-Auto-discover and scan local MCP client configs (`claude_desktop_config.json`, `~/.cursor/mcp.json`, `~/.codeium/windsurf/mcp_config.json`, `.vscode/mcp.json`, `.mcp.json`):
+Auto-discover and scan local MCP client configs (`claude_desktop_config.json`, `~/.claude.json`, `~/.cursor/mcp.json`, `~/.codeium/windsurf/mcp_config.json`, `~/.config/opencode/opencode.json`, `~/.kiro/settings/mcp.json`, `~/.trae/mcp.json`, `~/.aws/amazonq/mcp.json`, `.vscode/mcp.json`, `.mcp.json`):
 
 ```bash
 mcpguard audit --discover
