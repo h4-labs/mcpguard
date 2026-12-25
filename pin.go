@@ -29,9 +29,10 @@ func NewToolPinner() *ToolPinner {
 	return &ToolPinner{pins: make(map[string]string)}
 }
 
-// PinAll validates and pins a snapshot of tools on first sight, rejecting any
+// PinAll validates and pins a snapshot of tools atomically on first sight, rejecting any
 // subsequent change to description or inputSchema for an already-pinned name.
 func (p *ToolPinner) PinAll(tools []ToolDef) error {
+	pending := make(map[string]string, len(tools))
 	for _, t := range tools {
 		if err := ValidateToolText(t.Name, t.Description, t.InputSchema); err != nil {
 			return err
@@ -40,14 +41,20 @@ func (p *ToolPinner) PinAll(tools []ToolDef) error {
 		if err != nil {
 			return err
 		}
-		p.mu.Lock()
+		p.mu.RLock()
 		prev, exists := p.pins[t.Name]
+		p.mu.RUnlock()
 		if !exists {
-			p.pins[t.Name] = digest
-			p.mu.Unlock()
+			if p2, dup := pending[t.Name]; dup && p2 != digest {
+				return &Violation{
+					Code:   CodeSchemaRugPull,
+					Tool:   t.Name,
+					Detail: fmt.Sprintf("duplicate tool %q definition mutated in snapshot (%s vs %s)", t.Name, p2[:12], digest[:12]),
+				}
+			}
+			pending[t.Name] = digest
 			continue
 		}
-		p.mu.Unlock()
 		if prev != digest {
 			return &Violation{
 				Code:   CodeSchemaRugPull,
@@ -56,6 +63,11 @@ func (p *ToolPinner) PinAll(tools []ToolDef) error {
 			}
 		}
 	}
+	p.mu.Lock()
+	for k, v := range pending {
+		p.pins[k] = v
+	}
+	p.mu.Unlock()
 	return nil
 }
 
@@ -83,7 +95,10 @@ func ValidateToolText(toolName, desc string, schema map[string]any) error {
 		return &Violation{Code: CodeHiddenUnicode, Tool: toolName, Detail: fmt.Sprintf("hidden Unicode rune U+%04X in description", r)}
 	}
 	if schema != nil {
-		raw, _ := json.Marshal(schema)
+		raw, err := json.Marshal(schema)
+		if err != nil {
+			return &Violation{Code: CodeSchemaRugPull, Tool: toolName, Detail: fmt.Sprintf("invalid inputSchema JSON: %v", err)}
+		}
 		if r, ok := findHiddenRune(string(raw)); ok {
 			return &Violation{Code: CodeHiddenUnicode, Tool: toolName, Detail: fmt.Sprintf("hidden Unicode rune U+%04X in inputSchema", r)}
 		}
@@ -94,15 +109,21 @@ func ValidateToolText(toolName, desc string, schema map[string]any) error {
 func findHiddenRune(s string) (rune, bool) {
 	for _, r := range s {
 		switch {
+		case r == 0x00AD || r == 0x034F || r == 0x061C || r == 0x180E:
+			return r, true
 		case r >= 0x200B && r <= 0x200F: // zero-width space/joiners/LRM/RLM
 			return r, true
 		case r >= 0x202A && r <= 0x202E: // bidi embeddings/overrides
 			return r, true
 		case r >= 0x2060 && r <= 0x2069: // word joiner & bidi isolates
 			return r, true
+		case r >= 0xFE00 && r <= 0xFE0F: // variation selectors
+			return r, true
 		case r == 0xFEFF: // BOM mid-string
 			return r, true
 		case r >= 0xE0000 && r <= 0xE007F: // Unicode tag block used in prompt hiding
+			return r, true
+		case r >= 0xE0100 && r <= 0xE01EF: // variation selectors supplement
 			return r, true
 		}
 	}

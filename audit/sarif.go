@@ -144,14 +144,19 @@ func WriteSARIF(w io.Writer, report Report) error {
 
 func encodeSARIFURI(p string) string {
 	slash := strings.ReplaceAll(p, `\`, `/`)
+	prefix := ""
+	if len(slash) >= 2 && slash[1] == ':' && ((slash[0] >= 'a' && slash[0] <= 'z') || (slash[0] >= 'A' && slash[0] <= 'Z')) {
+		prefix = "file:///" + slash[:2]
+		slash = slash[2:]
+	}
 	parts := strings.Split(slash, "/")
 	for i, seg := range parts {
-		if i == 0 && len(seg) == 2 && seg[1] == ':' {
+		if seg == "" {
 			continue
 		}
 		parts[i] = url.PathEscape(seg)
 	}
-	return strings.Join(parts, "/")
+	return prefix + strings.Join(parts, "/")
 }
 
 func sarifLevel(sev string) string {

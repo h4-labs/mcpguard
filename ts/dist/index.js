@@ -24,11 +24,17 @@ export function findHiddenUnicode(text) {
   for (const ch of text) {
     const cp = ch.codePointAt(0);
     if (
+      cp === 0x00ad ||
+      cp === 0x034f ||
+      cp === 0x061c ||
+      cp === 0x180e ||
       (cp >= 0x200b && cp <= 0x200f) ||
       (cp >= 0x202a && cp <= 0x202e) ||
       (cp >= 0x2060 && cp <= 0x2069) ||
+      (cp >= 0xfe00 && cp <= 0xfe0f) ||
       cp === 0xfeff ||
-      (cp >= 0xe0000 && cp <= 0xe007f)
+      (cp >= 0xe0000 && cp <= 0xe007f) ||
+      (cp >= 0xe0100 && cp <= 0xe01ef)
     ) {
       return cp;
     }
@@ -49,6 +55,7 @@ export class ToolPinner {
   #pins = new Map();
 
   pinAll(tools) {
+    const pending = new Map();
     for (const tool of tools) {
       const text = [tool.name, tool.description ?? '', tool.inputSchema ? JSON.stringify(tool.inputSchema) : ''].join('\n');
       const cp = findHiddenUnicode(text);
@@ -58,7 +65,15 @@ export class ToolPinner {
       const digest = hashToolDef(tool);
       const prev = this.#pins.get(tool.name);
       if (!prev) {
-        this.#pins.set(tool.name, digest);
+        const dup = pending.get(tool.name);
+        if (dup && dup !== digest) {
+          throw new McpViolationError(
+            'MCP_SCHEMA_RUG_PULL',
+            `duplicate tool "${tool.name}" definition mutated in snapshot (${dup.slice(0, 12)} -> ${digest.slice(0, 12)})`,
+            tool.name
+          );
+        }
+        pending.set(tool.name, digest);
         continue;
       }
       if (prev !== digest) {
@@ -69,6 +84,9 @@ export class ToolPinner {
         );
       }
     }
+    for (const [k, v] of pending) {
+      this.#pins.set(k, v);
+    }
   }
 }
 
@@ -77,20 +95,51 @@ function isWithinDir(root, target) {
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
 }
 
-function realpathOrNearestParent(targetPath) {
-  let cur = path.resolve(targetPath);
-  const pending = [];
-  for (;;) {
+function resolvePathNoPreClean(targetPath) {
+  const maxHops = 16;
+  let cur = targetPath;
+  for (let hop = 0; hop < maxHops; hop++) {
     try {
-      const realCur = fs.realpathSync(cur);
-      return pending.length ? path.join(realCur, ...pending.reverse()) : realCur;
+      return path.normalize(fs.realpathSync(cur));
     } catch {
-      const parent = path.dirname(cur);
-      if (parent === cur) return null;
-      pending.push(path.basename(cur));
-      cur = parent;
+      // Walk component-by-component without pre-collapsing link/.. sequences.
+    }
+    const parsed = path.parse(cur);
+    const rootPrefix = parsed.root;
+    const rest = cur.slice(rootPrefix.length);
+    const parts = rest.split(path.sep);
+    let rebuilt = rootPrefix;
+    let redirected = false;
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i];
+      if (!seg || seg === '.') continue;
+      if (seg === '..') {
+        rebuilt = path.dirname(rebuilt);
+        continue;
+      }
+      const next = path.join(rebuilt, seg);
+      try {
+        const st = fs.lstatSync(next);
+        if (st.isSymbolicLink()) {
+          let linkDst = fs.readlinkSync(next);
+          if (!path.isAbsolute(linkDst)) {
+            linkDst = path.join(rebuilt, linkDst);
+          }
+          const rem = parts.slice(i + 1).filter(Boolean);
+          cur = rem.length ? path.join(linkDst, ...rem) : linkDst;
+          redirected = true;
+          break;
+        }
+      } catch {
+        // Non-existent segment; keep accumulating literal path.
+      }
+      rebuilt = next;
+    }
+    if (!redirected) {
+      return path.normalize(rebuilt);
     }
   }
+  return null;
 }
 
 export function checkPath(rawPath, allowedRoots) {
@@ -111,12 +160,12 @@ export function checkPath(rawPath, allowedRoots) {
   }
   for (const cand of [rawPath, decoded]) {
     const low = cand.toLowerCase();
-    if (cand.includes('\0') || low.includes('%2e') || low.includes('%2f') || low.includes('%5c')) {
-      throw new McpViolationError('MCP_PATH_TRAVERSAL', `encoded path delimiter rejected in "${rawPath}"`);
+    if (cand.includes('\0') || low.includes('%00') || low.includes('%2e') || low.includes('%2f') || low.includes('%5c')) {
+      throw new McpViolationError('MCP_PATH_TRAVERSAL', `encoded path delimiter or NUL rejected in "${rawPath}"`);
     }
   }
   const normalized = decoded.replace(/\\/g, path.sep);
-  const absTarget = path.resolve(path.normalize(normalized));
+  const absTarget = path.isAbsolute(normalized) ? normalized : process.cwd() + path.sep + normalized;
   for (const root of allowedRoots) {
     const absRoot = path.resolve(path.normalize(root));
     let realRoot = null;
@@ -126,14 +175,14 @@ export function checkPath(rawPath, allowedRoots) {
       realRoot = null;
     }
     if (realRoot !== null) {
-      const realTarget = realpathOrNearestParent(absTarget);
+      const realTarget = resolvePathNoPreClean(absTarget);
       if (realTarget !== null && isWithinDir(realRoot, realTarget)) {
         return;
       }
       continue;
     }
     // Fallback for virtual roots that do not exist on disk.
-    if (isWithinDir(absRoot, absTarget)) {
+    if (isWithinDir(absRoot, path.resolve(path.normalize(absTarget)))) {
       return;
     }
   }
@@ -158,6 +207,7 @@ function isNonPublicIPv4(ip) {
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0 && c === 0) return true; // IETF Protocol Assignments
   if (a === 192 && b === 0 && c === 2) return true; // TEST-NET-1
   if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking
   if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
@@ -233,6 +283,7 @@ function ipv4FromGroups(hi, lo) {
 function isReservedIPv6Groups(g) {
   if (g[0] === 0x2002) return true; // 2002::/16 (6to4)
   if (g[0] === 0x2001 && g[1] === 0x0000) return true; // 2001::/32 (Teredo)
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // 2001:db8::/32 (Documentation)
   if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) return true; // 64:ff9b::/96 (NAT64)
   if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001) return true; // 64:ff9b:1::/48 (NAT64 local)
   if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 (site-local)
@@ -301,7 +352,9 @@ export function checkUrl(rawUrl, opts = {}) {
   if (scheme !== 'https' && !(opts.allowHttp && scheme === 'http')) {
     throw new McpViolationError('MCP_SSRF_BLOCKED', `disallowed URL scheme "${scheme}"`);
   }
-  if (parsed.username || parsed.password) {
+  const trimmed = rawUrl.trim();
+  const authority = trimmed.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '').split(/[/?#]/, 1)[0];
+  if (parsed.username || parsed.password || authority.includes('@')) {
     throw new McpViolationError('MCP_SSRF_BLOCKED', `userinfo embedded in URL "${rawUrl}" blocked`);
   }
   const host = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
@@ -328,6 +381,7 @@ const SENSITIVE_REDIRECT_HEADERS = ['authorization', 'cookie', 'proxy-authorizat
 
 export async function safeFetch(inputUrl, init = {}, opts = {}, fetchImpl = globalThis.fetch) {
   let current = inputUrl;
+  let initialOrigin = null;
   let headers = new Headers(init.headers);
   let method = init.method;
   let body = init.body;
@@ -335,6 +389,7 @@ export async function safeFetch(inputUrl, init = {}, opts = {}, fetchImpl = glob
   for (let hop = 0; hop <= MAX_SAFE_REDIRECTS; hop++) {
     checkUrl(current, opts);
     const parsed = new URL(current.trim());
+    if (initialOrigin === null) initialOrigin = parsed.origin;
     const host = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
     if (isIP(host) === 0) {
       const records = await dns.lookup(host, { all: true });
@@ -363,7 +418,7 @@ export async function safeFetch(inputUrl, init = {}, opts = {}, fetchImpl = glob
     }
     const nextUrl = new URL(loc, parsed.href);
     checkUrl(nextUrl.href, opts);
-    if (nextUrl.origin !== parsed.origin) {
+    if (nextUrl.origin !== initialOrigin) {
       const nextHeaders = new Headers(headers);
       for (const h of SENSITIVE_REDIRECT_HEADERS) nextHeaders.delete(h);
       headers = nextHeaders;
@@ -384,17 +439,25 @@ export function checkShellArg(val) {
 }
 
 const SECRET_REGEXES = [
-  /(?<=^|[^A-Za-z0-9])Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi,
+  /(?<=:\/\/)[^/@\s]+:[^/@\s]+(?=@)/g,
+  /(?<=^|[^A-Za-z0-9])(?:Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi,
   /(?<=^|[^A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
   /(?<=^|[^A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{12,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|(?:AK|AS)IA[0-9A-Z]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|(?:gsk_|hf_|npm_)[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{16,})/g,
 ];
 
-const SENSITIVE_KEY_HINTS = ['token', 'secret', 'password', 'passwd', 'api_key', 'apikey', 'authorization', 'cookie', 'private_key'];
+const SENSITIVE_KEY_HINTS = ['token', 'secret', 'password', 'passwd', 'api_key', 'api-key', 'apikey', 'x-api-key', 'authorization', 'cookie', 'private_key', 'private-key'];
 
 export function redactString(s) {
   let out = s;
   for (const re of SECRET_REGEXES) out = out.replace(re, '[REDACTED]');
   return out;
+}
+
+function redactAny(v) {
+  if (typeof v === 'string') return redactString(v);
+  if (Array.isArray(v)) return v.map((item) => redactAny(item));
+  if (v && typeof v === 'object') return redactRecord(v);
+  return v;
 }
 
 export function redactRecord(obj) {
@@ -404,20 +467,8 @@ export function redactRecord(obj) {
     const low = k.toLowerCase();
     if (SENSITIVE_KEY_HINTS.some((h) => low.includes(h))) {
       out[k] = '[REDACTED]';
-    } else if (typeof v === 'string') {
-      out[k] = redactString(v);
-    } else if (Array.isArray(v)) {
-      out[k] = v.map((item) => {
-        if (typeof item === 'string') return redactString(item);
-        if (item && typeof item === 'object' && !Array.isArray(item)) {
-          return redactRecord(item);
-        }
-        return item;
-      });
-    } else if (v && typeof v === 'object') {
-      out[k] = redactRecord(v);
     } else {
-      out[k] = v;
+      out[k] = redactAny(v);
     }
   }
   return out;
@@ -440,34 +491,35 @@ export function createMcpGuard(cfg = {}) {
       activity_name: activity,
       severity_id: err ? 4 : 1,
       status: err ? 'Blocked' : 'Success',
-      actor_subject: subject,
-      tool_name: tool,
+      actor_subject: subject ? redactString(subject) : undefined,
+      tool_name: tool ? redactString(tool) : undefined,
       violation_code: isErr ? err.code : undefined,
       message: err instanceof Error ? redactString(err.message) : undefined,
       args_redacted: redactRecord(args),
     });
   }
 
+  function rewrapViolation(e, toolName) {
+    if (e instanceof McpViolationError) {
+      if (e.tool) throw e;
+      const prefix = `${e.code}: `;
+      const detail = e.message.startsWith(prefix) ? e.message.slice(prefix.length) : e.message;
+      throw new McpViolationError(e.code, detail, toolName);
+    }
+    throw e;
+  }
+
   function inspectValue(toolName, key, val) {
     if (typeof val === 'string') {
       if (cfg.allowedRoots?.length && PATH_HINTS.some((h) => key.includes(h))) {
-        try { checkPath(val, cfg.allowedRoots); } catch (e) {
-          if (e instanceof McpViolationError) throw new McpViolationError(e.code, e.message, toolName);
-          throw e;
-        }
+        try { checkPath(val, cfg.allowedRoots); } catch (e) { rewrapViolation(e, toolName); }
       }
       if (URL_HINTS.some((h) => key.includes(h))) {
-        try { checkUrl(val, cfg.ssrf); } catch (e) {
-          if (e instanceof McpViolationError) throw new McpViolationError(e.code, e.message, toolName);
-          throw e;
-        }
+        try { checkUrl(val, cfg.ssrf); } catch (e) { rewrapViolation(e, toolName); }
       }
       const checkShell = cfg.shellArgTools ? cfg.shellArgTools.has(toolName) : SHELL_HINTS.some((h) => key.includes(h));
       if (checkShell) {
-        try { checkShellArg(val); } catch (e) {
-          if (e instanceof McpViolationError) throw new McpViolationError(e.code, e.message, toolName);
-          throw e;
-        }
+        try { checkShellArg(val); } catch (e) { rewrapViolation(e, toolName); }
       }
       return;
     }

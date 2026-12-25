@@ -147,8 +147,9 @@ var (
 	// MCPG-003 patterns
 	reShellTrue  = regexp.MustCompile(`shell\s*:\s*true\b`)
 	reNoSandbox  = regexp.MustCompile(`--no-sandbox`)
-	reNpxVersion = regexp.MustCompile(`^(@[^/]+/[^@]+|[^@]+)@.+`)
-	reUvxVersion = regexp.MustCompile(`^[^=<>!~]+[=<>!~]{1,2}.+`)
+	reNpxVersion = regexp.MustCompile(`^(@[^/]+/[^@]+|[^@]+)@.+$`)
+	reUvxVersion = regexp.MustCompile(`^[^=<>!~?\s]+==[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+	rePureEnvRef = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$`)
 
 	// MCPG-004 credential patterns
 	credentialPatterns = []*regexp.Regexp{
@@ -464,9 +465,9 @@ func scanMCPServerMap(path string, lines []string, _ string, serversRaw json.Raw
 					CWE:         "CWE-78",
 					File:        path,
 					Line:        line,
-					Message:     fmt.Sprintf("MCP server %q runs unpinned npx package %q", name, pkg),
-					Evidence:    fmt.Sprintf("command=%s pkg=%s", cmdRaw, pkg),
-					Remediation: fmt.Sprintf("Pin %q to an exact version (e.g., %s@<version>) to prevent silent upstream code changes.", basePkg, basePkg),
+					Message:     fmt.Sprintf("MCP server %q runs unpinned npx package %q", name, truncateEvidence(pkg)),
+					Evidence:    fmt.Sprintf("command=%s pkg=%s", cmdRaw, truncateEvidence(pkg)),
+					Remediation: fmt.Sprintf("Pin %q to an exact version (e.g., %s@<version>) to prevent silent upstream code changes.", truncateEvidence(basePkg), truncateEvidence(basePkg)),
 				})
 			}
 		} else if cmd == "uvx" || cmd == "uvx.exe" {
@@ -478,7 +479,7 @@ func scanMCPServerMap(path string, lines []string, _ string, serversRaw json.Raw
 					CWE:         "CWE-78",
 					File:        path,
 					Line:        line,
-					Message:     fmt.Sprintf("MCP server %q runs unpinned uvx package %q", name, pkg),
+					Message:     fmt.Sprintf("MCP server %q runs unpinned uvx package %q", name, truncateEvidence(pkg)),
 					Evidence:    fmt.Sprintf("command=%s pkg=%s", cmdRaw, truncateEvidence(pkg)),
 					Remediation: fmt.Sprintf("Pin %q to an exact version (e.g., %s==<version>) or commit SHA.", truncateEvidence(pkg), truncateEvidence(pkg)),
 				})
@@ -488,7 +489,7 @@ func scanMCPServerMap(path string, lines []string, _ string, serversRaw json.Raw
 		// MCPG-004: hardcoded credentials in env, headers, url, or args (always redacted)
 		checkSecretMap(path, lines, name, "env", srv.Env, report)
 		checkSecretMap(path, lines, name, "headers", srv.Headers, report)
-		if srv.URL != "" && !strings.HasPrefix(srv.URL, "${") && containsCredential(srv.URL) {
+		if srv.URL != "" && !rePureEnvRef.MatchString(srv.URL) && containsCredential(srv.URL) {
 			line := findLineContaining(lines, `"url"`)
 			report.Findings = append(report.Findings, Finding{
 				RuleID:      "MCPG-004",
@@ -502,7 +503,7 @@ func scanMCPServerMap(path string, lines []string, _ string, serversRaw json.Raw
 			})
 		}
 		for _, a := range args {
-			if strings.HasPrefix(a, "${") || strings.HasPrefix(a, "$") {
+			if rePureEnvRef.MatchString(a) {
 				continue
 			}
 			if containsCredential(a) {
@@ -559,7 +560,7 @@ func checkSecretMap(path string, lines []string, serverName, section string, m m
 
 	for _, k := range keys {
 		val := m[k]
-		if strings.HasPrefix(val, "${") || strings.HasPrefix(val, "$") {
+		if rePureEnvRef.MatchString(val) {
 			continue
 		}
 		if containsCredential(val) {
@@ -668,6 +669,9 @@ func stripFloatingTag(pkg string) string {
 }
 
 func isPinnedNpxPkg(pkg string) bool {
+	if strings.Contains(pkg, "://") {
+		return isCommitPinnedGitRef(pkg)
+	}
 	if !reNpxVersion.MatchString(pkg) {
 		return false
 	}
@@ -677,7 +681,10 @@ func isPinnedNpxPkg(pkg string) bool {
 	}
 	ver := strings.ToLower(strings.TrimSpace(pkg[idx+1:]))
 	switch ver {
-	case "latest", "next", "canary", "beta", "alpha", "rc", "nightly", "dev", "head", "*":
+	case "latest", "next", "canary", "beta", "alpha", "rc", "nightly", "dev", "head", "main", "master", "*":
+		return false
+	}
+	if strings.ContainsAny(ver, " \t^~*<>|") || strings.HasSuffix(ver, ".x") || strings.Contains(ver, ".x.") {
 		return false
 	}
 	return true

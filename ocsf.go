@@ -9,12 +9,13 @@ import (
 )
 
 var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?i:Bearer)\s+[A-Za-z0-9\-._~+/]+=*)`),
+	regexp.MustCompile(`(?i)://([^/@\s]+:[^/@\s]+)@`),
+	regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?i:Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*)`),
 	regexp.MustCompile(`(?:^|[^A-Za-z0-9])(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`),
 	regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:sk-[A-Za-z0-9_-]{12,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|(?:AK|AS)IA[0-9A-Z]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|(?:gsk_|hf_|npm_)[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{16,}))`),
 }
 
-var sensitiveKeyHints = []string{"token", "secret", "password", "passwd", "api_key", "apikey", "authorization", "cookie", "private_key"}
+var sensitiveKeyHints = []string{"token", "secret", "password", "passwd", "api_key", "api-key", "apikey", "x-api-key", "authorization", "cookie", "private_key", "private-key"}
 
 // AuditEvent follows OCSF 1.3 API Activity / Detection layout (class_uid 6003).
 type AuditEvent struct {
@@ -116,6 +117,8 @@ func EmitAuditEvent(w io.Writer, ev AuditEvent) error {
 		ev.ClassUID = 6003
 		ev.CategoryUID = 6
 	}
+	ev.Subject = RedactString(ev.Subject)
+	ev.ToolName = RedactString(ev.ToolName)
 	ev.Detail = RedactString(ev.Detail)
 	ev.Args = RedactMap(ev.Args)
 	b, err := json.Marshal(ev)

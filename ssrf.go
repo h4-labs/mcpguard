@@ -31,8 +31,11 @@ var blockedMetadataHosts = map[string]struct{}{
 }
 
 var (
-	thisNetV4Prefix  = netip.MustParsePrefix("0.0.0.0/8")
-	cgnatPrefix      = netip.MustParsePrefix("100.64.0.0/10")
+	thisNetV4Prefix   = netip.MustParsePrefix("0.0.0.0/8")
+	ietfProtoV4Prefix = netip.MustParsePrefix("192.0.0.0/24")
+	reservedV4Prefix  = netip.MustParsePrefix("240.0.0.0/4")
+	docV6Prefix       = netip.MustParsePrefix("2001:db8::/32")
+	cgnatPrefix       = netip.MustParsePrefix("100.64.0.0/10")
 	siteLocal6Prefix = netip.MustParsePrefix("fec0::/10")
 	nat64WellKnown   = netip.MustParsePrefix("64:ff9b::/96")
 	nat64LocalUse    = netip.MustParsePrefix("64:ff9b:1::/48")
@@ -71,6 +74,9 @@ func CheckIP(ip netip.Addr, opts SSRFOptions) error {
 		return &Violation{Code: CodeSSRF, Detail: fmt.Sprintf("non-public IP %s blocked", ip)}
 	}
 	if thisNetV4Prefix.Contains(unmapped) ||
+		ietfProtoV4Prefix.Contains(unmapped) ||
+		reservedV4Prefix.Contains(unmapped) ||
+		docV6Prefix.Contains(unmapped) ||
 		cgnatPrefix.Contains(unmapped) ||
 		siteLocal6Prefix.Contains(unmapped) ||
 		nat64WellKnown.Contains(unmapped) ||
@@ -219,6 +225,7 @@ func SafeHTTPClient(opts SSRFOptions) *http.Client {
 		},
 	}
 	return &http.Client{
+		Timeout:   30 * time.Second,
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxSafeRedirects {
@@ -227,7 +234,7 @@ func SafeHTTPClient(opts SSRFOptions) *http.Client {
 			if err := CheckURL(req.URL.String(), opts); err != nil {
 				return err
 			}
-			if len(via) > 0 && !sameOrigin(via[len(via)-1].URL, req.URL) {
+			if len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
 				stripSensitiveHeaders(req.Header)
 			}
 			return nil

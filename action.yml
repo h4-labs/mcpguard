@@ -30,12 +30,16 @@ runs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: "1.23"
+        go-version-file: ${{ github.action_path }}/go.mod
 
     - name: Build mcpguard CLI
       shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
       run: |
-        go -C "${{ github.action_path }}" build -o "${RUNNER_TEMP}/mcpguard" ./cmd/mcpguard
+        BIN="${RUNNER_TEMP}/mcpguard"
+        case "${RUNNER_OS:-}" in Windows) BIN="${BIN}.exe" ;; esac
+        go -C "$ACTION_PATH" build -o "$BIN" ./cmd/mcpguard
 
     - name: Run mcpguard audit
       shell: bash
@@ -45,8 +49,10 @@ runs:
         MG_OUT: ${{ inputs.output }}
         MG_PATH: ${{ inputs.path }}
       run: |
-        "${RUNNER_TEMP}/mcpguard" audit \
+        BIN="${RUNNER_TEMP}/mcpguard"
+        case "${RUNNER_OS:-}" in Windows) BIN="${BIN}.exe" ;; esac
+        "$BIN" audit \
           --format "$MG_FORMAT" \
           --fail-on "$MG_FAIL_ON" \
           --out "$MG_OUT" \
-          "$MG_PATH"
+          -- "$MG_PATH"

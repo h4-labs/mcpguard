@@ -120,7 +120,7 @@ func TestWriteSARIF_PercentEncodesSpecialURIChars(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := parsed.Runs[0].Results[0].Locations[0].PhysicalLocation.ArtifactLocation.URI
-	want := "C:/tmp/my%20dir/mcp%231.json"
+	want := "file:///C:/tmp/my%20dir/mcp%231.json"
 	if got != want {
 		t.Fatalf("got URI %q, want %q", got, want)
 	}
