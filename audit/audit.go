@@ -462,8 +462,8 @@ func scanMCPServerMap(path string, lines []string, _ string, serversRaw json.Raw
 				})
 			}
 		} else if cmd == "uvx" || cmd == "uvx.exe" {
-			if pkg := firstPackageArg(args); pkg != "" && !reUvxVersion.MatchString(pkg) {
-				line := findLineContaining(lines, pkg)
+			if pkg := uvxPackageArg(args); pkg != "" && !reUvxVersion.MatchString(pkg) && !isCommitPinnedGitRef(pkg) {
+				line := findLineContaining(lines, truncateArgNeedle(pkg))
 				report.Findings = append(report.Findings, Finding{
 					RuleID:      "MCPG-003",
 					Severity:    "high",
@@ -471,8 +471,8 @@ func scanMCPServerMap(path string, lines []string, _ string, serversRaw json.Raw
 					File:        path,
 					Line:        line,
 					Message:     fmt.Sprintf("MCP server %q runs unpinned uvx package %q", name, pkg),
-					Evidence:    fmt.Sprintf("command=%s pkg=%s", cmdRaw, pkg),
-					Remediation: fmt.Sprintf("Pin %q to an exact version (e.g., %s==<version>).", pkg, pkg),
+					Evidence:    fmt.Sprintf("command=%s pkg=%s", cmdRaw, truncateEvidence(pkg)),
+					Remediation: fmt.Sprintf("Pin %q to an exact version (e.g., %s==<version>) or commit SHA.", truncateEvidence(pkg), truncateEvidence(pkg)),
 				})
 			}
 		}
@@ -593,6 +593,26 @@ func npxPackageArg(args []string) string {
 	return firstPackageArg(args)
 }
 
+func uvxPackageArg(args []string) string {
+	// Prefer explicit --from specifiers so mutable `uvx --from git+https://... srv` is checked against the source spec.
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if strings.HasPrefix(arg, "--from=") {
+			return strings.TrimPrefix(arg, "--from=")
+		}
+		if arg == "--from" && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return firstPackageArg(args)
+}
+
+var reCommitPinnedRef = regexp.MustCompile(`(@|#)[0-9a-fA-F]{7,40}$|@sha256:[0-9a-fA-F]{64}$`)
+
+func isCommitPinnedGitRef(spec string) bool {
+	return reCommitPinnedRef.MatchString(strings.TrimSpace(spec))
+}
+
 func firstPackageArg(args []string) string {
 	skipNext := false
 	for _, arg := range args {
@@ -672,8 +692,12 @@ func truncateEvidence(s string) string {
 	for _, re := range credentialPatterns {
 		s = re.ReplaceAllString(s, "[REDACTED]")
 	}
-	if len(s) > 120 {
-		return s[:117] + "..."
+	count := 0
+	for i := range s {
+		if count == 117 {
+			return s[:i] + "..."
+		}
+		count++
 	}
 	return s
 }

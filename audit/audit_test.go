@@ -129,6 +129,31 @@ export function run() {
 	if seen["MCPG-001"] != 1 || seen["MCPG-003"] != 2 || seen["MCPG-004"] != 2 {
 		t.Fatalf("unexpected rule counts %v: %+v", seen, report.Findings)
 	}
+
+	// uvx --from / --from= must inspect the source spec rather than skipping to the script name.
+	uvxDir := t.TempDir()
+	uvxCfg := `{
+  "mcpServers": {
+    "mutable-from": { "command": "uvx", "args": ["--from", "git+https://github.com/org/repo", "srv"] },
+    "mutable-eq": { "command": "uvx", "args": ["--from=evil-mcp", "srv"] },
+    "pinned-from": { "command": "uvx", "args": ["--from=git+https://github.com/org/repo@0123456789abcdef", "srv"] }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(uvxDir, "mcp.json"), []byte(uvxCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uvxRep, err := ScanPaths([]string{uvxDir})
+	if err != nil {
+		t.Fatalf("ScanPaths uvx: %v", err)
+	}
+	if len(uvxRep.Findings) != 2 {
+		t.Fatalf("expected 2 MCPG-003 findings on mutable uvx --from, got %+v", uvxRep.Findings)
+	}
+	// UTF-8 safe evidence truncation.
+	tr := truncateEvidence(strings.Repeat("é", 130))
+	if !strings.HasSuffix(tr, "...") || len([]rune(tr)) != 120 {
+		t.Fatalf("unexpected UTF-8 truncation: runes=%d str=%q", len([]rune(tr)), tr)
+	}
 }
 
 func TestDiscoverConfigs_FindsModernAgentPaths(t *testing.T) {
