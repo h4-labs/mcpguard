@@ -64,7 +64,7 @@ func TestWave55EncodeSARIFWindowsURI(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	err := WriteSARIF(&buf, Report{
-		Version: "0.5.0",
+		Version: "0.6.0",
 		Findings: []Finding{
 			{RuleID: "MCPG-004", Severity: "high", File: `C:\my dir\mcp #1.json`, Line: 2, Message: "m", Evidence: "e"},
 		},

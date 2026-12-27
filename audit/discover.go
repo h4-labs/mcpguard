@@ -17,6 +17,9 @@ func DiscoverConfigs() []string {
 			filepath.Join(home, ".codeium", "windsurf", "mcp_config.json"),
 			filepath.Join(home, ".config", "Claude", "claude_desktop_config.json"),
 			filepath.Join(home, ".claude.json"),
+			filepath.Join(home, ".codex", "config.toml"),
+			filepath.Join(home, ".gemini", "settings.json"),
+			filepath.Join(home, ".config", "zed", "settings.json"),
 			filepath.Join(home, ".config", "opencode", "opencode.json"),
 			filepath.Join(home, ".kiro", "settings", "mcp.json"),
 			filepath.Join(home, ".trae", "mcp.json"),
@@ -26,11 +29,13 @@ func DiscoverConfigs() []string {
 		case "darwin":
 			candidates = append(candidates,
 				filepath.Join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"),
+				filepath.Join(home, "Library", "Application Support", "Zed", "settings.json"),
 			)
 		case "windows":
 			if appData := os.Getenv("APPDATA"); appData != "" {
 				candidates = append(candidates,
 					filepath.Join(appData, "Claude", "claude_desktop_config.json"),
+					filepath.Join(appData, "Zed", "settings.json"),
 				)
 			}
 		}

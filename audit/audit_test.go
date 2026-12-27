@@ -64,7 +64,7 @@ func TestScanPaths_VulnFixtures(t *testing.T) {
 	if parsed.Version != "2.1.0" || len(parsed.Runs) != 1 {
 		t.Fatalf("unexpected SARIF envelope: version=%q runs=%d", parsed.Version, len(parsed.Runs))
 	}
-	if parsed.Runs[0].Tool.Driver.Name != "mcpguard" || len(parsed.Runs[0].Tool.Driver.Rules) != 6 {
+	if parsed.Runs[0].Tool.Driver.Name != "mcpguard" || len(parsed.Runs[0].Tool.Driver.Rules) != len(Rules()) {
 		t.Fatalf("unexpected SARIF driver metadata: %+v", parsed.Runs[0].Tool.Driver)
 	}
 	if len(parsed.Runs[0].Results) != len(report.Findings) {

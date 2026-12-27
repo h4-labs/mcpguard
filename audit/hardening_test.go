@@ -89,7 +89,7 @@ func TestAudit_FloatingNpxTagsAndExtendedSecretPrefixes(t *testing.T) {
 
 func TestWriteSARIF_PercentEncodesSpecialURIChars(t *testing.T) {
 	rep := Report{
-		Version: "0.5.0",
+		Version: "0.6.0",
 		Findings: []Finding{{
 			RuleID:   "MCPG-003",
 			Severity: "high",

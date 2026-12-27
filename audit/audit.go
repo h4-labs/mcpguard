@@ -15,7 +15,7 @@ import (
 )
 
 // Version is the mcpguard release version reported by audit outputs and the CLI.
-var Version = "0.5.0"
+var Version = "0.6.0"
 
 // Finding describes a single static security issue discovered by ScanPaths.
 type Finding struct {
@@ -97,6 +97,22 @@ func Rules() []RuleMetadata {
 			CWE:         "CWE-94",
 			Description: "Parsed YAML front-matter is merged directly into runtime config via Object.assign or object spread without an allowlist.",
 			Remediation: "Copy only an explicit allowlist of presentation-safe keys from untrusted front-matter.",
+		},
+		{
+			ID:          "MCPG-007",
+			Name:        "HiddenUnicodeSmuggling",
+			Severity:    "high",
+			CWE:         "CWE-116",
+			Description: "MCP configuration contains invisible zero-width, bidi control, or Unicode Tag Plane characters (skipping legitimate emoji sequences).",
+			Remediation: "Remove hidden Unicode control characters and inspect any decoded tag-plane instructions before loading the configuration.",
+		},
+		{
+			ID:          "MCPG-008",
+			Name:        "SSRFOrIMDSInMCPConfig",
+			Severity:    "high",
+			CWE:         "CWE-918",
+			Description: "MCP endpoint URL uses a dangerous scheme (file/gopher/dict/ftp/ldap), targets cloud metadata (IMDS), or encodes a non-public IP in alternate notation.",
+			Remediation: "Restrict MCP endpoints to trusted HTTPS (or canonical localhost during local development) and never point clients at IMDS or non-HTTP schemes.",
 		},
 	}
 }
@@ -238,7 +254,7 @@ func ScanPaths(paths []string) (Report, error) {
 
 func scanFile(path string, report *Report) error {
 	ext := strings.ToLower(filepath.Ext(path))
-	if ext != ".json" && !sourceExts[ext] {
+	if ext != ".json" && ext != ".toml" && !sourceExts[ext] {
 		return nil
 	}
 	info, err := os.Lstat(path)
@@ -269,6 +285,10 @@ func scanFile(path string, report *Report) error {
 
 	if ext == ".json" {
 		scanMCPConfig(normPath, data, report)
+		return nil
+	}
+	if ext == ".toml" {
+		scanCodexTOMLConfig(normPath, string(data), report)
 		return nil
 	}
 	scanSource(normPath, ext, string(data), report)
@@ -400,6 +420,22 @@ func scanSource(path, ext, content string, report *Report) {
 	}
 }
 
+func scanCodexTOMLConfig(path, src string, report *Report) {
+	servers := parseCodexTOML(src)
+	if len(servers) == 0 {
+		return
+	}
+	lines := splitLines(src)
+	serverNames := make([]string, 0, len(servers))
+	for name := range servers {
+		serverNames = append(serverNames, name)
+	}
+	sort.Strings(serverNames)
+	for _, name := range serverNames {
+		evaluateParsedServer(path, lines, servers[name], report)
+	}
+}
+
 func scanMCPConfig(path string, data []byte, report *Report) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -407,8 +443,9 @@ func scanMCPConfig(path string, data []byte, report *Report) {
 	}
 	lines := splitLines(string(data))
 
-	// Top-level MCP server maps across Claude/Cursor/VS Code (mcpServers/servers) and OpenCode (mcp).
-	for _, sectionKey := range []string{"mcpServers", "servers", "mcp"} {
+	// Top-level MCP server maps across Claude/Cursor/VS Code (mcpServers/servers),
+	// OpenCode (mcp), and Zed (context_servers).
+	for _, sectionKey := range []string{"mcpServers", "servers", "mcp", "context_servers"} {
 		if v, ok := raw[sectionKey]; ok {
 			scanMCPServerMap(path, lines, sectionKey, v, report)
 		}
@@ -434,11 +471,15 @@ func scanMCPConfig(path string, data []byte, report *Report) {
 
 func scanMCPServerMap(path string, lines []string, _ string, serversRaw json.RawMessage, report *Report) {
 	var servers map[string]struct {
-		Command json.RawMessage   `json:"command"`
-		Args    []string          `json:"args"`
-		URL     string            `json:"url"`
-		Env     map[string]string `json:"env"`
-		Headers map[string]string `json:"headers"`
+		Command     json.RawMessage   `json:"command"`
+		Args        []string          `json:"args"`
+		URL         string            `json:"url"`
+		ServerURL   string            `json:"serverUrl"`
+		HTTPURL     string            `json:"httpUrl"`
+		Endpoint    string            `json:"endpoint"`
+		Env         map[string]string `json:"env"`
+		Headers     map[string]string `json:"headers"`
+		HTTPHeaders map[string]string `json:"http_headers"`
 	}
 	if err := json.Unmarshal(serversRaw, &servers); err != nil {
 		return
@@ -452,93 +493,211 @@ func scanMCPServerMap(path string, lines []string, _ string, serversRaw json.Raw
 
 	for _, name := range serverNames {
 		srv := servers[name]
-		cmdRaw, args := parseCommandAndArgs(srv.Command, srv.Args)
-		// MCPG-003: unpinned npx / uvx package execution (supports both string and array command)
-		cmd := strings.ToLower(filepath.Base(cmdRaw))
-		if cmd == "npx" || cmd == "npx.cmd" {
-			if pkg := npxPackageArg(args); pkg != "" && !isPinnedNpxPkg(pkg) {
-				line := findLineContaining(lines, pkg)
-				basePkg := stripFloatingTag(pkg)
-				report.Findings = append(report.Findings, Finding{
-					RuleID:      "MCPG-003",
-					Severity:    "high",
-					CWE:         "CWE-78",
-					File:        path,
-					Line:        line,
-					Message:     fmt.Sprintf("MCP server %q runs unpinned npx package %q", name, truncateEvidence(pkg)),
-					Evidence:    fmt.Sprintf("command=%s pkg=%s", cmdRaw, truncateEvidence(pkg)),
-					Remediation: fmt.Sprintf("Pin %q to an exact version (e.g., %s@<version>) to prevent silent upstream code changes.", truncateEvidence(basePkg), truncateEvidence(basePkg)),
-				})
-			}
-		} else if cmd == "uvx" || cmd == "uvx.exe" {
-			if pkg := uvxPackageArg(args); pkg != "" && !reUvxVersion.MatchString(pkg) && !isCommitPinnedGitRef(pkg) {
-				line := findLineContaining(lines, truncateArgNeedle(pkg))
-				report.Findings = append(report.Findings, Finding{
-					RuleID:      "MCPG-003",
-					Severity:    "high",
-					CWE:         "CWE-78",
-					File:        path,
-					Line:        line,
-					Message:     fmt.Sprintf("MCP server %q runs unpinned uvx package %q", name, truncateEvidence(pkg)),
-					Evidence:    fmt.Sprintf("command=%s pkg=%s", cmdRaw, truncateEvidence(pkg)),
-					Remediation: fmt.Sprintf("Pin %q to an exact version (e.g., %s==<version>) or commit SHA.", truncateEvidence(pkg), truncateEvidence(pkg)),
-				})
-			}
-		}
+		cmdRaw, args, nestedEnv := parseCommandSpec(srv.Command, srv.Args)
+		env := mergeStringMaps(nestedEnv, srv.Env)
+		headers := mergeStringMaps(srv.Headers, srv.HTTPHeaders)
+		urlVal := firstNonEmpty(srv.URL, srv.ServerURL, srv.HTTPURL, srv.Endpoint)
+		evaluateParsedServer(path, lines, parsedMCPServer{
+			name:    name,
+			command: cmdRaw,
+			args:    args,
+			url:     urlVal,
+			env:     env,
+			headers: headers,
+		}, report)
+	}
+}
 
-		// MCPG-004: hardcoded credentials in env, headers, url, or args (always redacted)
-		checkSecretMap(path, lines, name, "env", srv.Env, report)
-		checkSecretMap(path, lines, name, "headers", srv.Headers, report)
-		if srv.URL != "" && !rePureEnvRef.MatchString(srv.URL) && containsCredential(srv.URL) {
-			line := findLineContaining(lines, `"url"`)
+func evaluateParsedServer(path string, lines []string, srv parsedMCPServer, report *Report) {
+	name := srv.name
+	cmdRaw := srv.command
+	args := srv.args
+
+	// MCPG-003: unpinned npx / uvx package execution (supports both string, array, and Zed object command)
+	cmd := strings.ToLower(filepath.Base(cmdRaw))
+	if cmd == "npx" || cmd == "npx.cmd" {
+		if pkg := npxPackageArg(args); pkg != "" && !isPinnedNpxPkg(pkg) {
+			line := findLineContaining(lines, pkg)
+			basePkg := stripFloatingTag(pkg)
+			report.Findings = append(report.Findings, Finding{
+				RuleID:      "MCPG-003",
+				Severity:    "high",
+				CWE:         "CWE-78",
+				File:        path,
+				Line:        line,
+				Message:     fmt.Sprintf("MCP server %q runs unpinned npx package %q", name, truncateEvidence(pkg)),
+				Evidence:    fmt.Sprintf("command=%s pkg=%s", cmdRaw, truncateEvidence(pkg)),
+				Remediation: fmt.Sprintf("Pin %q to an exact version (e.g., %s@<version>) to prevent silent upstream code changes.", truncateEvidence(basePkg), truncateEvidence(basePkg)),
+			})
+		}
+	} else if cmd == "uvx" || cmd == "uvx.exe" {
+		if pkg := uvxPackageArg(args); pkg != "" && !reUvxVersion.MatchString(pkg) && !isCommitPinnedGitRef(pkg) {
+			line := findLineContaining(lines, truncateArgNeedle(pkg))
+			report.Findings = append(report.Findings, Finding{
+				RuleID:      "MCPG-003",
+				Severity:    "high",
+				CWE:         "CWE-78",
+				File:        path,
+				Line:        line,
+				Message:     fmt.Sprintf("MCP server %q runs unpinned uvx package %q", name, truncateEvidence(pkg)),
+				Evidence:    fmt.Sprintf("command=%s pkg=%s", cmdRaw, truncateEvidence(pkg)),
+				Remediation: fmt.Sprintf("Pin %q to an exact version (e.g., %s==<version>) or commit SHA.", truncateEvidence(pkg), truncateEvidence(pkg)),
+			})
+		}
+	}
+
+	// MCPG-004: hardcoded credentials in env, headers, url, or args (always redacted)
+	checkSecretMap(path, lines, name, "env", srv.env, report)
+	checkSecretMap(path, lines, name, "headers", srv.headers, report)
+	if srv.url != "" && !rePureEnvRef.MatchString(srv.url) && containsCredential(srv.url) {
+		line := findLineContaining(lines, srv.url)
+		report.Findings = append(report.Findings, Finding{
+			RuleID:      "MCPG-004",
+			Severity:    "high",
+			CWE:         "CWE-798",
+			File:        path,
+			Line:        line,
+			Message:     fmt.Sprintf("MCP server %q embeds a hardcoded credential in url", name),
+			Evidence:    "url=[REDACTED]",
+			Remediation: "Move authentication tokens out of MCP URL query parameters into secret-backed environment variables or headers.",
+		})
+	}
+	for _, a := range args {
+		if rePureEnvRef.MatchString(a) {
+			continue
+		}
+		if containsCredential(a) {
+			line := findLineContaining(lines, truncateArgNeedle(a))
 			report.Findings = append(report.Findings, Finding{
 				RuleID:      "MCPG-004",
 				Severity:    "high",
 				CWE:         "CWE-798",
 				File:        path,
 				Line:        line,
-				Message:     fmt.Sprintf("MCP server %q embeds a hardcoded credential in url", name),
-				Evidence:    "url=[REDACTED]",
-				Remediation: "Move authentication tokens out of MCP URL query parameters into secret-backed environment variables or headers.",
+				Message:     fmt.Sprintf("MCP server %q embeds a hardcoded credential in args", name),
+				Evidence:    "args=[REDACTED]",
+				Remediation: "Pass credentials via secret-backed environment variables rather than literal command-line arguments.",
 			})
+			break
 		}
-		for _, a := range args {
-			if rePureEnvRef.MatchString(a) {
-				continue
-			}
-			if containsCredential(a) {
-				line := findLineContaining(lines, truncateArgNeedle(a))
-				report.Findings = append(report.Findings, Finding{
-					RuleID:      "MCPG-004",
-					Severity:    "high",
-					CWE:         "CWE-798",
-					File:        path,
-					Line:        line,
-					Message:     fmt.Sprintf("MCP server %q embeds a hardcoded credential in args", name),
-					Evidence:    "args=[REDACTED]",
-					Remediation: "Pass credentials via secret-backed environment variables rather than literal command-line arguments.",
-				})
-				break
-			}
+	}
+
+	// MCPG-007: emoji-safe hidden Unicode smuggling and Tag-plane decoding
+	checkHiddenUnicodeField(path, lines, name, "name", name, report)
+	checkHiddenUnicodeField(path, lines, name, "command", cmdRaw, report)
+	for _, a := range args {
+		if checkHiddenUnicodeField(path, lines, name, "args", a, report) {
+			break
 		}
+	}
+	checkHiddenUnicodeField(path, lines, name, "url", srv.url, report)
+	checkHiddenUnicodeMap(path, lines, name, "env", srv.env, report)
+	checkHiddenUnicodeMap(path, lines, name, "headers", srv.headers, report)
+
+	// MCPG-008: SSRF / dangerous schemes / cloud IMDS / alternate-encoded non-public IPs
+	if reason, risky := classifyMCPURLRisk(srv.url); risky {
+		line := findLineContaining(lines, srv.url)
+		report.Findings = append(report.Findings, Finding{
+			RuleID:      "MCPG-008",
+			Severity:    "high",
+			CWE:         "CWE-918",
+			File:        path,
+			Line:        line,
+			Message:     fmt.Sprintf("MCP server %q has unsafe endpoint URL: %s", name, reason),
+			Evidence:    fmt.Sprintf("url=%s", truncateEvidence(srv.url)),
+			Remediation: "Use an explicit HTTPS endpoint (or canonical localhost for local development) and remove metadata or non-HTTP schemes.",
+		})
 	}
 }
 
-func parseCommandAndArgs(raw json.RawMessage, extraArgs []string) (string, []string) {
+func checkHiddenUnicodeField(path string, lines []string, serverName, field, value string, report *Report) bool {
+	if value == "" {
+		return false
+	}
+	rep := InspectHiddenUnicode(value)
+	if !rep.Detected {
+		return false
+	}
+	line := findLineContaining(lines, value)
+	if line == 1 {
+		line = findLineContaining(lines, serverName)
+	}
+	report.Findings = append(report.Findings, Finding{
+		RuleID:      "MCPG-007",
+		Severity:    "high",
+		CWE:         "CWE-116",
+		File:        path,
+		Line:        line,
+		Message:     fmt.Sprintf("MCP server %q contains hidden Unicode control characters in %s", serverName, field),
+		Evidence:    formatUnicodeEvidence(rep),
+		Remediation: "Remove invisible zero-width, bidi control, or Unicode Tag Plane characters from the configuration entry.",
+	})
+	return true
+}
+
+func checkHiddenUnicodeMap(path string, lines []string, serverName, section string, m map[string]string, report *Report) {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if checkHiddenUnicodeField(path, lines, serverName, section+"."+k, m[k], report) {
+			continue
+		}
+		checkHiddenUnicodeField(path, lines, serverName, section+"."+k, k, report)
+	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func mergeStringMaps(a, b map[string]string) map[string]string {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(a)+len(b))
+	for k, v := range a {
+		out[k] = v
+	}
+	for k, v := range b {
+		out[k] = v
+	}
+	return out
+}
+
+func parseCommandSpec(raw json.RawMessage, extraArgs []string) (string, []string, map[string]string) {
 	if len(raw) == 0 {
-		return "", extraArgs
+		return "", extraArgs, nil
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
-		return s, extraArgs
+		return s, extraArgs, nil
 	}
 	var arr []string
 	if err := json.Unmarshal(raw, &arr); err == nil && len(arr) > 0 {
 		combined := append([]string(nil), arr[1:]...)
 		combined = append(combined, extraArgs...)
-		return arr[0], combined
+		return arr[0], combined, nil
 	}
-	return "", extraArgs
+	// Zed context_servers supports command: { path, args, env }.
+	var obj struct {
+		Path string            `json:"path"`
+		Args []string          `json:"args"`
+		Env  map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(raw, &obj); err == nil && obj.Path != "" {
+		combined := append([]string(nil), obj.Args...)
+		combined = append(combined, extraArgs...)
+		return obj.Path, combined, obj.Env
+	}
+	return "", extraArgs, nil
 }
 
 func truncateArgNeedle(a string) string {

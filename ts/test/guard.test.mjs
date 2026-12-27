@@ -10,6 +10,7 @@ import {
   checkPath,
   checkIP,
   checkUrl,
+  findHiddenUnicode,
   safeFetch,
   McpViolationError,
 } from '../dist/index.js';
@@ -251,14 +252,16 @@ test('Wave 55 parity: atomic pinAll, link/.. & dangling symlinks, reserved IPs, 
     fs.rmSync(outside, { recursive: true, force: true });
   }
 
-  // 3. Reserved IPs and empty userinfo URL.
-  for (const bad of ['https://192.0.0.1/', 'https://[2001:db8::1]/', 'https://@api.example.com/v1']) {
+  // 3. Reserved IPs, AWS ECS task metadata, and empty userinfo URL.
+  for (const bad of ['https://192.0.0.1/', 'https://[2001:db8::1]/', 'https://@api.example.com/v1', 'http://169.254.170.2/v2/credentials']) {
     assert.throws(
       () => checkUrl(bad),
       (err) => err instanceof McpViolationError && err.code === 'MCP_SSRF_BLOCKED',
       `expected ${bad} blocked`
     );
   }
+  // Legitimate RGI subdivision flag emoji (Scotland) must not trip hidden Unicode check.
+  assert.equal(findHiddenUnicode('Flag: \u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}'), null);
 
   // 4. Nested array redaction, hyphenated key hints, Basic/userinfo patterns, scrubbed subject/tool, non-double-wrapped error.
   const sk = 'sk' + '-1234567890abcdef1234';

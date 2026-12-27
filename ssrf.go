@@ -24,6 +24,7 @@ var blockedMetadataHosts = map[string]struct{}{
 	"metadata.google.internal": {},
 	"metadata.goog":            {},
 	"169.254.169.254":          {},
+	"169.254.170.2":            {},
 	"100.100.100.200":          {},
 	"fd00:ec2::254":            {},
 	"instance-data":            {},

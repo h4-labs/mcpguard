@@ -20,9 +20,36 @@ function canonicalize(v) {
   return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalize(v[k])).join(',') + '}';
 }
 
+function rgiFlagEnd(text, start) {
+  const cps = Array.from(text.slice(start));
+  if (!cps.length || cps[0].codePointAt(0) !== 0x1f3f4) return 0;
+  let tagLen = 0;
+  let offset = cps[0].length;
+  for (let i = 1; i < cps.length; i++) {
+    const cp = cps[i].codePointAt(0);
+    offset += cps[i].length;
+    if (cp === 0xe007f) {
+      return tagLen >= 2 && tagLen <= 12 ? offset : 0;
+    }
+    if ((cp >= 0xe0061 && cp <= 0xe007a) || (cp >= 0xe0030 && cp <= 0xe0039)) {
+      tagLen++;
+      if (tagLen > 12) return 0;
+      continue;
+    }
+    return 0;
+  }
+  return 0;
+}
+
 export function findHiddenUnicode(text) {
-  for (const ch of text) {
-    const cp = ch.codePointAt(0);
+  for (let i = 0; i < text.length; ) {
+    const skip = rgiFlagEnd(text, i);
+    if (skip > 0) {
+      i += skip;
+      continue;
+    }
+    const cp = text.codePointAt(i);
+    const step = cp > 0xffff ? 2 : 1;
     if (
       cp === 0x00ad ||
       cp === 0x034f ||
@@ -38,6 +65,7 @@ export function findHiddenUnicode(text) {
     ) {
       return cp;
     }
+    i += step;
   }
   return null;
 }
@@ -195,6 +223,7 @@ const BLOCKED_METADATA_HOSTS = new Set([
   'metadata.google.internal',
   'metadata.goog',
   '169.254.169.254',
+  '169.254.170.2',
   '100.100.100.200',
   'fd00:ec2::254',
   'instance-data',

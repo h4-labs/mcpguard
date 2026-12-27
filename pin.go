@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // ToolDef represents the security-relevant fields of an MCP tool definition.
@@ -106,8 +107,41 @@ func ValidateToolText(toolName, desc string, schema map[string]any) error {
 	return nil
 }
 
+func rgiFlagLengthAt(s string, start int) int {
+	r, size := utf8.DecodeRuneInString(s[start:])
+	if r != 0x1F3F4 {
+		return 0
+	}
+	pos := start + size
+	tagLen := 0
+	for pos < len(s) {
+		tr, tsize := utf8.DecodeRuneInString(s[pos:])
+		if tr == 0xE007F {
+			if tagLen >= 2 && tagLen <= 12 {
+				return (pos + tsize) - start
+			}
+			return 0
+		}
+		if (tr >= 0xE0061 && tr <= 0xE007A) || (tr >= 0xE0030 && tr <= 0xE0039) {
+			tagLen++
+			if tagLen > 12 {
+				return 0
+			}
+			pos += tsize
+			continue
+		}
+		return 0
+	}
+	return 0
+}
+
 func findHiddenRune(s string) (rune, bool) {
-	for _, r := range s {
+	for i := 0; i < len(s); {
+		if skip := rgiFlagLengthAt(s, i); skip > 0 {
+			i += skip
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
 		switch {
 		case r == 0x00AD || r == 0x034F || r == 0x061C || r == 0x180E:
 			return r, true
@@ -126,6 +160,7 @@ func findHiddenRune(s string) (rune, bool) {
 		case r >= 0xE0100 && r <= 0xE01EF: // variation selectors supplement
 			return r, true
 		}
+		i += size
 	}
 	return 0, false
 }

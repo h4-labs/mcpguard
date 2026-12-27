@@ -5,7 +5,7 @@
 Zero-dependency security scanner (CLI + SARIF 2.1.0 + GitHub Action) and runtime middleware (Go + TypeScript) for Model Context Protocol (MCP) servers and client configurations.
 
 `mcpguard` targets the gaps left outside OAuth token verification:
-1. Static detection of unpinned `npx`/`uvx` servers, hardcoded credentials in MCP JSON configs, symlink/prefix path bypasses, unchecked `fetch()` redirects, wildcard binds, and unfiltered front-matter merges.
+1. Static detection of unpinned `npx`/`uvx` servers, hardcoded credentials in MCP JSON/TOML configs (including Codex CLI `config.toml`, Zed `context_servers`, and Windsurf/Gemini URL aliases), emoji-safe hidden Unicode smuggling with tag-plane decoding (`MCPG-007`), dangerous schemes/cloud IMDS/alternate-IP SSRF endpoints (`MCPG-008`), symlink/prefix path bypasses, unchecked `fetch()` redirects, wildcard binds, and unfiltered front-matter merges.
 2. Runtime enforcement in Go and TypeScript for tool schema pinning (rug-pulls and hidden Unicode), canonical filesystem containment, DNS-validated SSRF/redirect blocking, shell metacharacter filtering, and redacted OCSF 1.3 audit logs.
 
 ## Install CLI
@@ -20,7 +20,7 @@ scoop bucket add h4-labs https://github.com/h4-labs/scoop-bucket
 scoop install h4-labs/mcpguard
 
 # Go
-go install github.com/h4-labs/mcpguard/cmd/mcpguard@v0.5.0
+go install github.com/h4-labs/mcpguard/cmd/mcpguard@v0.6.0
 ```
 
 Requires Go 1.23+. No external Go module dependencies.
@@ -33,7 +33,7 @@ Scan a repository or directory:
 mcpguard audit .
 ```
 
-Auto-discover and scan local MCP client configs (`claude_desktop_config.json`, `~/.claude.json`, `~/.cursor/mcp.json`, `~/.codeium/windsurf/mcp_config.json`, `~/.config/opencode/opencode.json`, `~/.kiro/settings/mcp.json`, `~/.trae/mcp.json`, `~/.aws/amazonq/mcp.json`, `.vscode/mcp.json`, `.mcp.json`):
+Auto-discover and scan local MCP client configs (`claude_desktop_config.json`, `~/.claude.json`, `~/.codex/config.toml`, `~/.gemini/settings.json`, `~/.config/zed/settings.json`, `~/.cursor/mcp.json`, `~/.codeium/windsurf/mcp_config.json`, `~/.config/opencode/opencode.json`, `~/.kiro/settings/mcp.json`, `~/.trae/mcp.json`, `~/.aws/amazonq/mcp.json`, `.vscode/mcp.json`, `.mcp.json`):
 
 ```bash
 mcpguard audit --discover
