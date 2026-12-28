@@ -94,12 +94,14 @@ mcpguard v0.3.0: 0 findings across 2 scanned file(s)
 | `MCPG-004` | high | `CWE-798` | JSON configs | Hardcoded API tokens (`sk-`, `[sr]k_(live\|test)_`, `gh[oprsu]_`, `github_pat_`, `glpat-`, `xox*`, `AKIA`/`ASIA`, `AIza`, `gsk_`, `hf_`, `npm_`, `pypi-`, `SG.`, `Bearer eyJ...`) in `env`/`headers`/`url`/`args` (always redacted) |
 | `MCPG-005` | medium | `CWE-668` | JS/TS/Go/Py | Wildcard binds (`0.0.0.0`, `::`) or HTTP `listen(port)` omitting an explicit loopback host |
 | `MCPG-006` | high | `CWE-94` | JS/TS | Unfiltered `Object.assign` or spread merging untrusted front-matter into runtime configuration |
+| `MCPG-007` | high | `CWE-116` | JSON/TOML/MD | Emoji-safe hidden Unicode smuggling (bidi, zero-width, and Unicode Tag-plane decoding) |
+| `MCPG-008` | high | `CWE-918` | JSON/TOML | Dangerous URL schemes, cloud IMDS endpoints (`169.254.169.254`, `169.254.170.2`), and alternate-IP SSRF targets |
 
 ## GitHub Actions (Code Scanning)
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: h4-labs/mcpguard@v0.5.0
+- uses: h4-labs/mcpguard@v0.6.0
   with:
     path: "."
     format: sarif
