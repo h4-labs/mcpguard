@@ -2,10 +2,10 @@ package audit
 
 import (
 	"bytes"
-	"strings"
-	"testing"
 	"os"
 	"path/filepath"
+	"strings"
+	"testing"
 )
 
 func TestWave55AuditPinningAndEnvRefAndRedaction(t *testing.T) {
