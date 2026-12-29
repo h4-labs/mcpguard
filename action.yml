@@ -14,6 +14,10 @@ inputs:
     description: File path to write report to
     required: false
     default: "mcpguard.sarif"
+  version:
+    description: "mcpguard release tag to download (e.g. v0.6.0), or 'source' to build from checkout"
+    required: false
+    default: "v0.6.0"
   fail-on:
     description: Fail when findings reach severity (high, medium, low, none)
     required: false
@@ -27,19 +31,58 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Set up Go
+    - name: Set up Go (source builds only)
+      if: inputs.version == 'source'
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: ${{ github.action_path }}/go.mod
 
-    - name: Build mcpguard CLI
+    - name: Install verified mcpguard binary
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
+        MG_VER: ${{ inputs.version }}
       run: |
+        set -euo pipefail
         BIN="${RUNNER_TEMP}/mcpguard"
         case "${RUNNER_OS:-}" in Windows) BIN="${BIN}.exe" ;; esac
-        go -C "$ACTION_PATH" build -o "$BIN" ./cmd/mcpguard
+        if [ "$MG_VER" = "source" ]; then
+          go -C "$ACTION_PATH" build -o "$BIN" ./cmd/mcpguard
+          exit 0
+        fi
+        ARCH="$(uname -m)"
+        case "$ARCH" in
+          x86_64|amd64) GOARCH="amd64" ;;
+          aarch64|arm64) GOARCH="arm64" ;;
+          *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;;
+        esac
+        OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+        EXT=""
+        case "$OS" in
+          mingw*|msys*|cygwin*|windows*) OS="windows"; EXT=".exe" ;;
+        esac
+        ASSET="mcpguard_${MG_VER}_${OS}_${GOARCH}${EXT}"
+        BASE="https://github.com/h4-labs/mcpguard/releases/download/${MG_VER}"
+        TMPDIR="$(mktemp -d)"
+        trap 'rm -rf "$TMPDIR"' EXIT
+        curl -fsSL --proto '=https' --tlsv1.2 "${BASE}/${ASSET}" -o "${TMPDIR}/${ASSET}"
+        curl -fsSL --proto '=https' --tlsv1.2 "${BASE}/SHA256SUMS.txt" -o "${TMPDIR}/SHA256SUMS.txt"
+        EXPECTED="$(awk -v a="$ASSET" '$2 == a || $2 == "*"a { print $1 }' "${TMPDIR}/SHA256SUMS.txt")"
+        if [ -z "$EXPECTED" ]; then
+          echo "Missing checksum entry for ${ASSET} in SHA256SUMS.txt" >&2
+          exit 1
+        fi
+        if command -v sha256sum >/dev/null 2>&1; then
+          ACTUAL="$(sha256sum "${TMPDIR}/${ASSET}" | awk '{ print $1 }')"
+        else
+          ACTUAL="$(shasum -a 256 "${TMPDIR}/${ASSET}" | awk '{ print $1 }')"
+        fi
+        if [ "$ACTUAL" != "$EXPECTED" ]; then
+          echo "SHA-256 mismatch for ${ASSET}: expected ${EXPECTED}, got ${ACTUAL}" >&2
+          exit 1
+        fi
+        chmod +x "${TMPDIR}/${ASSET}"
+        mv "${TMPDIR}/${ASSET}" "$BIN"
 
     - name: Run mcpguard audit
       shell: bash
